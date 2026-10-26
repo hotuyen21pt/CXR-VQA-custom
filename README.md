@@ -53,6 +53,7 @@ docs/  (in Vietnamese)
   PIPELINE.md               one record traced through every stage
   DATA_NOTES.md             what the released data actually contains
   EVALUATION.md             the metrics explained from scratch
+  CV_CONCEPTS.md            every computer-vision idea the code uses, and where
   UI.md                     the inference UI: what to plug in where
 tests/                      pytest, no GPU needed
 ```
@@ -370,7 +371,9 @@ all of this from scratch — what IoU is, what precision and recall mean, why
 accuracy is misleading here, and how to read the output — with worked
 arithmetic on real records. **[docs/PIPELINE.md](docs/PIPELINE.md)** traces a
 single record through every stage, from the raw JSON to its row in the table.
-*(Both are in Vietnamese.)*
+**[docs/CV_CONCEPTS.md](docs/CV_CONCEPTS.md)** lists every computer-vision
+concept the code relies on, each pointed at the function that uses it.
+*(All three are in Vietnamese.)*
 
 The short version. Three commands, in order:
 
