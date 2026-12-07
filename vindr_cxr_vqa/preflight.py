@@ -42,7 +42,7 @@ MODEL_FILES = ("config.json", "preprocessor_config.json", "tokenizer.json")
 #: for; above it the loader just uses full-precision weights. Kept in step with
 #: modeling.FP16_VRAM_FLOOR_GB, but duplicated so preflight never imports torch
 #: transitively through a module that may itself be broken.
-FP16_VRAM_FLOOR_GB = 24.0
+FP16_VRAM_FLOOR_GB = 20.0
 
 
 def _vram_gb() -> float:

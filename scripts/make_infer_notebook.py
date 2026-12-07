@@ -225,13 +225,13 @@ cfg["paths"]["output_dir"]    = "/kaggle/working/outputs"
 cfg["model"]["name"] = MODEL_PATH
 
 # Generation needs far less memory than training, so quantize only to fit:
-# 4-bit below 24 GB, full precision above it. Keep this the same as the run
+# 4-bit below 20 GiB, full precision above it (a "24 GB" L4 reports ~22 GiB). Keep this the same as the run
 # that produced the adapter if you are comparing numbers -- 4-bit weights move
 # the answers a little.
 VRAM = (torch.cuda.get_device_properties(0).total_memory / 2**30
         if torch.cuda.is_available() else 0)
-FOUR_BIT = VRAM < 24
-INFER_BATCH = 16 if VRAM >= 40 else (8 if VRAM >= 24 else 2)
+FOUR_BIT = VRAM < 20
+INFER_BATCH = 16 if VRAM >= 40 else (8 if VRAM >= 20 else 2)
 cfg["train"]["load_in_4bit"] = FOUR_BIT
 print(f"{VRAM:.0f} GB: 4-bit={FOUR_BIT}, batch {INFER_BATCH}, "
       f"max_new_tokens {cfg['eval']['max_new_tokens']}")

@@ -12,7 +12,8 @@ from typing import Any
 
 #: Headroom, in GiB, below which 4-bit base weights are worth the trouble.
 #: MedGemma-4B is ~8 GB in bf16; training adds activations and optimizer state.
-FP16_VRAM_FLOOR_GB = 24.0
+#: 20, not 24: a "24 GB" L4 or A10 reports 22 GiB to torch, and fits unquantized.
+FP16_VRAM_FLOOR_GB = 20.0
 
 # torch and transformers are imported inside the functions that need them, so
 # that the quantization decision stays importable -- and testable -- on a

@@ -419,7 +419,7 @@ VRAM = (torch.cuda.get_device_properties(0).total_memory / 2**30
         if torch.cuda.is_available() else 0)
 if VRAM >= 40:        # A6000-class or better: the paper's own settings
     batch, accum, four_bit, ckpt = 4, 4, False, False
-elif VRAM >= 24:      # L4, A10, 3090
+elif VRAM >= 20:      # L4, A10, 3090 (a "24 GB" card reports ~22 GiB)
     batch, accum, four_bit, ckpt = 2, 8, False, True
 else:                 # T4, P100
     batch, accum, four_bit, ckpt = 1, 16, True, True
@@ -432,7 +432,7 @@ cfg["train"]["gradient_checkpointing"] = ckpt
 cfg["train"]["precision"] = ("bf16" if torch.cuda.is_available()
                              and torch.cuda.is_bf16_supported() else "fp16")
 # Generation is far lighter than training, so it can use a wider batch.
-INFER_BATCH = 16 if VRAM >= 40 else (8 if VRAM >= 24 else 2)
+INFER_BATCH = 16 if VRAM >= 40 else (8 if VRAM >= 20 else 2)
 print(f"sized for {VRAM:.0f} GB: batch {batch} x accum {accum} "
       f"(effective {batch * accum}), 4-bit={four_bit}, "
       f"inference batch {INFER_BATCH}")
