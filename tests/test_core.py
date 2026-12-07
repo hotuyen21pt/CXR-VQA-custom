@@ -667,6 +667,58 @@ def test_replaying_the_answer_key_cannot_produce_a_false_positive():
 
 
 # --------------------------------------------------------------------------
+# Table 4 per question, grounding per question, and the combined score
+# --------------------------------------------------------------------------
+def test_yes_no_is_read_from_the_answer_not_from_disease_names():
+    from vindr_cxr_vqa.evaluate import parse_yes_no
+    assert parse_yes_no("Yes, Pleural effusion <loc_1_2_3_4>") is True
+    assert parse_yes_no("No, the lungs are clear.") is False
+    assert parse_yes_no("`Yes`, cardiomegaly") is True
+    # No leading word: decided by how the asked finding is spoken about.
+    assert parse_yes_no("Cardiomegaly is present.", "Cardiomegaly") is True
+    assert parse_yes_no("There is no pneumothorax.", "Pneumothorax") is False
+    assert parse_yes_no("The heart looks fine.", "Pneumothorax") is None
+
+
+def _qa(sid, qtype, answer, finding="Cardiomegaly", box=(0, 0, 10, 10)):
+    return {"sample_id": sid, "image_id": "i", "type": qtype,
+            "answer": answer, "gt_finding": finding,
+            "bbox_fixed_orig": list(box)}
+
+
+def test_vqa_scores_each_question_on_its_own_terms():
+    from vindr_cxr_vqa.evaluate import eval_vqa
+    index = _one_image_index([(0, 0, 10, 10)])
+    records = [_qa("a", "Yes_No", "Yes, cardiomegaly"),
+               _qa("b", "Is_there", "Yes, cardiomegaly"),
+               _qa("c", "What", "Cardiomegaly"),
+               _qa("d", "Where", "Cardiomegaly")]
+    preds = {"a": "Yes.",                         # right, no name needed
+             "b": "No, I see a pneumothorax.",    # wrong yes/no
+             "c": "Cardiomegaly and a nodule.",   # right + 1 hallucination
+             "d": "The lungs are clear."}         # asked finding missing
+    v = eval_vqa(preds, records, index)
+    assert (v["binary"]["tp"], v["binary"]["fn"]) == (1, 1)
+    assert (v["open"]["tp"], v["open"]["fp"], v["open"]["fn"]) == (1, 1, 1)
+    assert v["accuracy"] == 0.5
+    assert v["_correct_ids"] == {"a", "c"}
+
+
+def test_combined_score_needs_the_answer_and_its_own_box():
+    from vindr_cxr_vqa.evaluate import eval_grounding
+    index = _one_image_index([(0, 0, 10, 10), (50, 50, 60, 60)])
+    records = [_qa("a", "Where", "x"), _qa("b", "Where", "x"),
+               _qa("c", "Where", "x")]
+    preds = {"a": "<loc_0_0_10_10>",     # right box
+             "b": "<loc_50_50_60_60>",   # a real lesion, but not this one
+             "c": "<loc_0_0_10_10>"}     # right box, wrong answer
+    g = eval_grounding(preds, records, index, 0.3, "pixel",
+                       "bbox_fixed_orig", vqa_correct={"a", "b"})
+    assert g["hit_rate"] == pytest.approx(2 / 3, abs=1e-4)
+    assert g["grounded_accuracy"] == pytest.approx(1 / 3, abs=1e-4)
+
+
+# --------------------------------------------------------------------------
 # prediction-format diagnostics
 # --------------------------------------------------------------------------
 def test_diagnostics_spot_a_model_that_emits_no_boxes():

@@ -3,12 +3,17 @@
 Consumes a predictions JSONL -- one ``{"sample_id", "image_id", "prediction"}``
 object per QA pair -- and reports
 
-* **Table 4**  text-based lesion classification: Accuracy, Precision, Recall, F1
-* **Table 5**  bounding-box detection at IoU >= 0.3: Precision, Recall, F1,
-  and mIoU over true positives only
+* **Table 4**  VQA, scored per question: the yes/no of Yes_No / Is_there
+  questions, the asked finding for the open ones. Accuracy, Precision,
+  Recall, F1, split into ``binary`` and ``open``
+* **Table 5**  bounding-box detection at IoU >= 0.3 as Section 3.2 states it:
+  every box of an image against every radiologist box. Precision, Recall,
+  F1, and mIoU over true positives only
 * **Table 6**  per-image localization quality: share of images reaching
   IoU >= 0.5 ("good") and IoU >= 0.3 ("acceptable"), plus mean IoU over all
   predictions
+* **Combined** (``grounding``)  per question: does the box hit THAT
+  question's lesion, and is the question both answered right and grounded
 
 Standard library only, so results can be scored anywhere the predictions land.
 
@@ -97,50 +102,219 @@ def to_pixel_space(boxes: list[Box], img: dict, space: str) -> list[Box]:
 
 
 # --------------------------------------------------------------------------
-# Table 4 — text-based lesion classification
+# Table 4 — VQA, scored question by question
 # --------------------------------------------------------------------------
-def eval_vqa(preds_by_image: dict[str, list[str]],
-             index: dict[str, dict]) -> dict:
-    """Micro-averaged multi-label scoring over (image x 14 pathologies).
+# Questions whose answer is a yes or a no. Everything else is "open": the
+# answer has to name the finding the question is about.
+BINARY_TYPES = ("Yes_No", "Is_there")
 
-    Ground truth for an image is the set of pathologies a radiologist boxed on
-    it; the prediction is the set of pathologies the generated answers claim.
+_YES = ("yes", "yeah", "yep", "correct", "true", "affirmative", "indeed")
+_NO = ("no", "nope", "not", "false", "negative")
 
-    Note on Table 4: the paper prints the same value in its Accuracy and F1
-    columns (0.558 and 0.624). Those two quantities are not equal in general --
-    F1 there is exactly 2PR/(P+R) of the printed precision and recall, so the
-    Accuracy column appears to be a duplicate of F1. Both are reported here:
-    ``f1`` is the comparable number, ``accuracy`` is the genuine
-    (TP+TN)/total over all image-class decisions.
+
+def finding_polarity(text: str, cls: str) -> bool | None:
+    """Does ``text`` affirm ``cls`` (True), only deny it (False), or not say?"""
+    low = text.lower()
+    denied = False
+    for form in PATHOLOGY_SYNONYMS.get(cls, (cls.lower(),)):
+        idx = low.find(form)
+        while idx != -1:
+            if not _negated(low, idx):
+                return True
+            denied = True
+            idx = low.find(form, idx + 1)
+    return False if denied else None
+
+
+def parse_yes_no(text: str, finding: str | None = None) -> bool | None:
+    """Read the yes/no a free-text answer gives.
+
+    The leading word decides when it is a yes or a no ("Yes, there is ...",
+    "No, the lungs are clear"). An answer that skips it ("Cardiomegaly is
+    present <loc_...>", "There is no pneumothorax") is read from how it
+    speaks about the finding the question asked about. ``None`` means the
+    answer commits to neither.
     """
-    tp = fp = fn = tn = 0
+    head = text.strip().lstrip("`'\"*-([ ").lower()
+    word = ""
+    for ch in head:
+        if not ch.isalpha():
+            break
+        word += ch
+    if word in _YES:
+        return True
+    if word in _NO:
+        return False
+    if finding:
+        return finding_polarity(text, finding)
+    return None
+
+
+def eval_vqa(pred_by_sample: dict[str, str], records: list[dict],
+             index: dict[str, dict]) -> dict:
+    """Table 4, one decision per question rather than per image.
+
+    * **Yes_No / Is_there** -- the yes/no in the prediction against the yes/no
+      in the reference answer. A yes to a "yes" question is a TP, a yes to a
+      "no" question a FP, a no (or no commitment) to a "yes" question a FN,
+      and a no to a "no" question a TN. Naming other diseases in the same
+      sentence no longer counts for or against anything.
+    * **What / Where / Which / How_many** -- the question is about one
+      finding, ``gt_finding``. Naming it (not negated) is a TP, leaving it out
+      a FN. Each OTHER pathology the answer claims that a radiologist did not
+      box anywhere on the image is a FP: a hallucination. Pathologies that
+      really are on the image are not held against an answer that mentions
+      them.
+
+    ``accuracy`` is the share of questions answered correctly (binary: the
+    right yes/no; open: the asked finding named). It is not the Accuracy of
+    the paper's Table 4, whose column repeats its F1.
+    """
+    groups = {"binary": [0, 0, 0, 0], "open": [0, 0, 0, 0]}   # tp fp fn tn
+    per_type: dict[str, list[int]] = defaultdict(lambda: [0, 0])  # ok, n
     per_class: dict[str, list[int]] = {c: [0, 0, 0] for c in PATHOLOGIES}
-    for iid, texts in preds_by_image.items():
-        img = index.get(iid)
-        if img is None:
+    unparsed = 0
+    n = 0
+    correct_ids: set[str] = set()
+
+    for r in records:
+        sid = r["sample_id"]
+        if sid not in pred_by_sample:
             continue
-        gt = {b["class_name"] for b in img["boxes_raw"]} & set(PATHOLOGIES)
-        pred = set().union(*(mentioned(t) for t in texts)) if texts else set()
-        for cls in PATHOLOGIES:
-            g, p = cls in gt, cls in pred
-            if g and p:
-                tp += 1; per_class[cls][0] += 1
-            elif p:
-                fp += 1; per_class[cls][1] += 1
-            elif g:
-                fn += 1; per_class[cls][2] += 1
+        n += 1
+        text = pred_by_sample[sid] or ""
+        cls = r["gt_finding"]
+        qtype = r.get("type", "")
+        if qtype in BINARY_TYPES:
+            gt_yes = parse_yes_no(r["answer"], cls)
+            gt_yes = True if gt_yes is None else gt_yes
+            pred_yes = parse_yes_no(text, cls)
+            unparsed += pred_yes is None
+            pred_yes = bool(pred_yes)
+            g = groups["binary"]
+            if gt_yes and pred_yes:
+                g[0] += 1
+            elif pred_yes:
+                g[1] += 1
+            elif gt_yes:
+                g[2] += 1
             else:
-                tn += 1
-    p, r, f = prf(tp, fp, fn)
-    total = tp + fp + fn + tn
-    return {
-        "n_images": len(preds_by_image),
-        "accuracy": round((tp + tn) / total, 4) if total else 0.0,
-        "precision": round(p, 4), "recall": round(r, 4), "f1": round(f, 4),
-        "tp": tp, "fp": fp, "fn": fn, "tn": tn,
+                g[3] += 1
+            ok = pred_yes == gt_yes
+            if cls in per_class:
+                if gt_yes and pred_yes:
+                    per_class[cls][0] += 1
+                elif pred_yes:
+                    per_class[cls][1] += 1
+                elif gt_yes:
+                    per_class[cls][2] += 1
+        else:
+            claimed = mentioned(text)
+            on_image = {b["class_name"] for b in
+                        index.get(r["image_id"], {}).get("boxes_raw", [])}
+            on_image.add(cls)
+            ok = cls in claimed
+            hallucinated = claimed - on_image
+            g = groups["open"]
+            g[0 if ok else 2] += 1
+            g[1] += len(hallucinated)
+            if cls in per_class:
+                per_class[cls][0 if ok else 2] += 1
+            for h in hallucinated:
+                per_class[h][1] += 1
+        per_type[qtype][0] += ok
+        per_type[qtype][1] += 1
+        if ok:
+            correct_ids.add(sid)
+
+    def summary(tp, fp, fn, tn):
+        p, rc, f = prf(tp, fp, fn)
+        return {"precision": round(p, 4), "recall": round(rc, 4),
+                "f1": round(f, 4), "tp": tp, "fp": fp, "fn": fn, "tn": tn}
+
+    total = [sum(v) for v in zip(*groups.values())]
+    n_ok = sum(ok for ok, _ in per_type.values())
+    out = {
+        "unit": "question",
+        "n_questions": n,
+        "accuracy": round(n_ok / n, 4) if n else 0.0,
+        **summary(*total),
+        "binary": {**summary(*groups["binary"]),
+                   "n_unparsed": unparsed},
+        "open": summary(*groups["open"]),
+        "per_type_accuracy": {t: round(ok / k, 4) if k else 0.0
+                              for t, (ok, k) in sorted(per_type.items())},
         "per_class": {c: dict(zip(("precision", "recall", "f1"),
                                   (round(v, 4) for v in prf(*per_class[c]))))
                       for c in PATHOLOGIES},
+    }
+    out["_correct_ids"] = correct_ids
+    return out
+
+
+# --------------------------------------------------------------------------
+# Per-question grounding and the combined score
+# --------------------------------------------------------------------------
+def eval_grounding(pred_by_sample: dict[str, str], records: list[dict],
+                   index: dict[str, dict], thr: float, space: str,
+                   box_key: str, vqa_correct: set[str]) -> dict:
+    """Did the box in each answer land on the lesion THAT question asked about?
+
+    Table 5 pools every box of an image against every radiologist box, so a
+    question is never asked to point at its own lesion. Here each question is
+    scored against its own reference box (``box_key``, the published or the
+    repaired one):
+
+    * ``hit_rate`` -- share of questions where some predicted box reaches
+      IoU >= ``thr`` with that box. A question answered without a box misses.
+    * ``mean_best_iou`` -- the best IoU per question, averaged (0 when no box).
+    * ``grounded_accuracy`` -- the combined score: the question is answered
+      correctly (as in :func:`eval_vqa`) AND its box hits. For a question
+      whose correct answer is "no" there is no lesion to point at, so the
+      answer must be right and carry no box at all.
+    """
+    n = hits = grounded = no_box = 0
+    best_ious: list[float] = []
+    per_type: dict[str, list[int]] = defaultdict(lambda: [0, 0, 0])
+    for r in records:
+        sid = r["sample_id"]
+        if sid not in pred_by_sample:
+            continue
+        img = index.get(r["image_id"])
+        if img is None:
+            continue
+        n += 1
+        text = pred_by_sample[sid] or ""
+        preds = to_pixel_space(extract_locs(text), img, space)
+        no_box += not preds
+        gt_box = r[box_key]
+        if isinstance(gt_box, str):
+            gt_box = json.loads(gt_box)
+        best = max((iou(p, gt_box) for p in preds), default=0.0)
+        best_ious.append(best)
+        hit = best >= thr
+
+        negative = (r.get("type") in BINARY_TYPES
+                    and parse_yes_no(r["answer"], r["gt_finding"]) is False)
+        if negative:
+            hit = not preds
+        ok = sid in vqa_correct and hit
+
+        hits += hit
+        grounded += ok
+        t = per_type[r.get("type", "")]
+        t[0] += hit
+        t[1] += ok
+        t[2] += 1
+    return {
+        "iou_threshold": thr, "gt_box": box_key, "n_questions": n,
+        "hit_rate": round(hits / n, 4) if n else 0.0,
+        "mean_best_iou": round(sum(best_ious) / n, 4) if n else 0.0,
+        "grounded_accuracy": round(grounded / n, 4) if n else 0.0,
+        "questions_without_box": no_box,
+        "per_type": {t: {"hit_rate": round(h / k, 4),
+                         "grounded_accuracy": round(g / k, 4)}
+                     for t, (h, g, k) in sorted(per_type.items())},
     }
 
 
@@ -259,6 +433,31 @@ def load_predictions(path: str,
     return dict(by_image), dropped
 
 
+def load_predictions_by_sample(path: str,
+                               keep: set[str] | None = None) -> dict[str, str]:
+    """One prediction per ``sample_id``, for the per-question scores."""
+    out: dict[str, str] = {}
+    for row in read_jsonl(path):
+        sid = row.get("sample_id")
+        if sid is None or (keep is not None and sid not in keep):
+            continue
+        out[sid] = row.get("prediction") or row.get("answer") or ""
+    return out
+
+
+def oracle_answers(records: list[dict], box_source: str) -> dict[str, str]:
+    """The reference answer of every question, with its reference box.
+
+    The published answer text is kept (so the yes/no and the finding are
+    there) and the box the oracle should replay is appended, so that
+    ``--box-source fixed`` replays the repaired box.
+    """
+    key = "gt_location" if box_source == "published" else "gt_location_fixed"
+    return {r["sample_id"]: f"{LOC_RE.sub('', r['answer'])} {r['gt_finding']} "
+                            f"{r[key]}"
+            for r in records}
+
+
 def oracle_predictions(records: list[dict], box_source: str) -> dict[str, list[str]]:
     """Feed the ground truth back in as if it were model output.
 
@@ -303,9 +502,11 @@ def main() -> None:
     with open(os.path.join(pdir, "images.json"), encoding="utf-8") as fh:
         index = json.load(fh)
 
+    box_source = args.box_source or cfg.data.box_source
+    box_key = "bbox_orig" if box_source == "published" else "bbox_fixed_orig"
     if args.oracle:
-        box_source = args.box_source or cfg.data.box_source
         preds = oracle_predictions(records, box_source)
+        by_sample = oracle_answers(records, box_source)
         space, tag = "pixel", f"oracle:{box_source}"
         covered = len(preds)
         split_ids = set(preds)
@@ -313,6 +514,14 @@ def main() -> None:
         if not args.pred:
             raise SystemExit("pass --pred <predictions.jsonl> or --oracle")
         split_ids = {r["image_id"] for r in records}
+        sample_ids = {r["sample_id"] for r in records}
+        by_sample = load_predictions_by_sample(args.pred, keep=sample_ids)
+        if args.strict:
+            by_sample |= {s: "" for s in sample_ids if s not in by_sample}
+        elif len(by_sample) < len(sample_ids):
+            print(f"[eval] NOTE: {len(sample_ids) - len(by_sample)} question(s) "
+                  "have no prediction and are left out of the per-question "
+                  "scores (use --strict to count them as wrong)")
         preds, dropped = load_predictions(args.pred, keep=split_ids)
         if dropped:
             print(f"[eval] ignored {dropped} prediction(s) outside the "
@@ -335,23 +544,34 @@ def main() -> None:
         tag = os.path.basename(args.pred)
 
     match = args.match or cfg.eval.match
-    vqa = eval_vqa(preds, index)
+    vqa = eval_vqa(by_sample, records, index)
+    correct = vqa.pop("_correct_ids")
     det, loc = eval_boxes(
         preds, index, cfg.eval.iou_threshold, cfg.eval.good_localization_iou,
         cfg.eval.acceptable_localization_iou, space, match, args.gt_source)
+    grd = eval_grounding(by_sample, records, index, cfg.eval.iou_threshold,
+                         space, box_key, correct)
 
     diag = diagnose_predictions(preds)
     result = {"source": tag, "split": args.split, "pred_space": space,
               "coverage": {"scored_images": covered,
                            "split_images": len(split_ids),
+                           "scored_questions": vqa["n_questions"],
                            "strict": bool(args.strict)},
               "format": diag,
-              "vqa": vqa, "detection": det, "localization": loc}
+              "vqa": vqa, "detection": det, "localization": loc,
+              "grounding": grd}
 
     print(f"\n=== {tag}  (split={args.split}, space={space}, match={match}) ===")
-    print("\nTable 4 -- VQA (text-based lesion classification)")
+    print(f"\nTable 4 -- VQA, per question (n={vqa['n_questions']})")
     print(f"  Accuracy {vqa['accuracy']:.3f}   Precision {vqa['precision']:.3f}"
           f"   Recall {vqa['recall']:.3f}   F1 {vqa['f1']:.3f}")
+    b, o = vqa["binary"], vqa["open"]
+    print(f"  yes/no questions   P {b['precision']:.3f}  R {b['recall']:.3f}  "
+          f"F1 {b['f1']:.3f}   (tp {b['tp']} fp {b['fp']} fn {b['fn']} "
+          f"tn {b['tn']}, {b['n_unparsed']} without a yes/no)")
+    print(f"  open questions     P {o['precision']:.3f}  R {o['recall']:.3f}  "
+          f"F1 {o['f1']:.3f}   (tp {o['tp']} fp {o['fp']} fn {o['fn']})")
     print(f"\nTable 5 -- Bounding-box detection (IoU>={det['iou_threshold']}, "
           f"gt={args.gt_source})")
     print(f"  Precision {det['precision']:.3f}   Recall {det['recall']:.3f}"
@@ -363,6 +583,15 @@ def main() -> None:
         if k.endswith("_pct"):
             print(f"  {k:<22} {v:.1f}")
     print(f"  mean IoU (all preds)   {loc['mean_iou_all_preds']:.3f}")
+
+    print(f"\nCombined -- answer AND its own box (IoU>={grd['iou_threshold']}, "
+          f"gt={grd['gt_box']}, n={grd['n_questions']})")
+    print(f"  box hit rate {grd['hit_rate']:.3f}   mean best IoU "
+          f"{grd['mean_best_iou']:.3f}   grounded accuracy "
+          f"{grd['grounded_accuracy']:.3f}")
+    for t, v in grd["per_type"].items():
+        print(f"    {t:<9} answer {vqa['per_type_accuracy'].get(t, 0):.3f}   "
+              f"box {v['hit_rate']:.3f}   both {v['grounded_accuracy']:.3f}")
 
     print(f"\nOutput format: {diag['with_loc_span']}/{diag['n_predictions']} "
           f"predictions contain a <loc_...> span ({diag['with_loc_pct']}%), "

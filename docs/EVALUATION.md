@@ -102,31 +102,41 @@ python -m vindr_cxr_vqa.results --base outputs/eval_val_base.json \
 
 ---
 
-## 4. Bảng 4 — gọi đúng tên bệnh lý không?
+## 4. Bảng 4 — trả lời đúng câu được hỏi không?
 
 ### Câu hỏi thực sự được đặt ra
 
-Với một ảnh, so sánh **hai tập tên bệnh lý**:
+Mỗi **câu hỏi** được chấm riêng (`evaluate.py:eval_vqa`), không còn gộp tên
+bệnh của cả ảnh. Cách chấm phụ thuộc loại câu:
 
-- **Đáp án**: những gì bác sĩ đã khoanh trên ảnh đó.
-- **Bài làm**: những tên bệnh lý xuất hiện trong câu trả lời của mô hình.
+**Câu Yes_No và Is_there** ("Is there Cardiomegaly?"): so câu trả lời yes/no
+với đáp án (`parse_yes_no`). Từ đầu câu quyết định ("Yes, …", "No, …"). Nếu câu
+trả lời không mở đầu bằng yes/no, ta xét cách nó nói về đúng bệnh được hỏi:
+"Cardiomegaly is present" tính là yes, "There is no pneumothorax" tính là no.
+Những bệnh khác nhắc tới trong câu không còn ảnh hưởng gì.
 
-Ảnh thật `9a5094b2563a1ef3ff50dc5c7ff71345` có bốn tổn thương: *Aortic
-enlargement, Cardiomegaly, Pleural effusion, Pleural thickening*.
+| Đáp án | Mô hình | Kết luận |
+| --- | --- | --- |
+| yes | yes | **TP** |
+| no | yes | **FP** — bịa ra |
+| yes | no / không trả lời rõ | **FN** — bỏ sót |
+| no | no | **TN** |
 
-Giả sử mô hình nhắc tới *Cardiomegaly, Pleural effusion, Pneumothorax*. Đặt 14
-bệnh lý cạnh nhau:
+**Câu What / Where / Which / How_many**: câu hỏi nhắm tới một bệnh
+(`gt_finding`). Nhắc đúng bệnh đó (không bị phủ định) là **TP**, không nhắc là
+**FN**. Mỗi bệnh *khác* mà mô hình khẳng định nhưng bác sĩ không khoanh ở đâu
+trên ảnh là một **FP** (ảo giác). Bệnh có thật trên ảnh thì không bị phạt.
 
-| Bệnh lý | Có thật? | Mô hình nói? | Kết luận |
-| --- | --- | --- | --- |
-| Cardiomegaly | có | có | **TP** — true positive, tìm đúng |
-| Pleural effusion | có | có | **TP** |
-| Aortic enlargement | có | không | **FN** — false negative, **bỏ sót** |
-| Pleural thickening | có | không | **FN** |
-| Pneumothorax | không | có | **FP** — false positive, **bịa ra** |
-| 9 cái còn lại | không | không | **TN** — true negative, im lặng đúng |
+Kết quả in ra gồm số tổng (cộng TP/FP/FN của cả hai nhóm), cộng thêm từng nhóm
+`binary` và `open`, và accuracy theo từng loại câu.
 
-Mỗi ảnh đóng góp 14 kết luận như vậy. Cộng dồn trên cả 659 ảnh validation, rồi:
+> **Lưu ý về dữ liệu.** Paper nói có 58,3% mẫu negative, nhưng bản release có
+> **0%**: mọi câu Yes_No/Is_there đều có đáp án "Yes". Vì vậy precision của
+> nhóm yes/no luôn bằng 1 khi mô hình nói yes; chỉ recall (mô hình có dám nói
+> yes không) là có thông tin. Code vẫn chấm đúng câu "No" nếu sau này dữ liệu
+> có.
+
+Ví dụ minh hoạ P/R/F1 dưới đây dùng các con số nhỏ cho dễ tính:
 
 ### Ba con số
 
@@ -163,28 +173,18 @@ tìm ra 2% bệnh thì vô dụng, dù khi nó lên tiếng có cẩn thận đ�
 
 **Đây là con số chính của paper**: F1 từ 0,558 lên 0,624 sau khi fine-tune.
 
-### Vì sao Accuracy được in ra nhưng không đáng tin
+### Accuracy
 
-```
-             TP + TN            2 + 9
-Acc  =  ─────────────────  =  ─────────  =  0,79
-         TP + TN + FP + FN       14
-```
-
-79% nghe có vẻ tốt, nhưng nó bị thổi phồng bởi 9 **TN** — những bệnh lý không
-có mặt và mô hình cũng không nhắc tới. Trung bình mỗi ảnh validation chỉ có
-**3,59** trong số 14 bệnh lý, nên **một mô hình không nói gì cả vẫn đạt
-accuracy 0,743**.
-
-Accuracy thưởng cho sự im lặng; precision và recall thì không. Đó là lý do
-**F1 mới là con số cần đọc**.
+`accuracy` là tỉ lệ câu hỏi được trả lời đúng: câu yes/no thì đúng yes/no, câu
+mở thì nhắc đúng bệnh được hỏi. Ảo giác không làm sai câu trả lời; nó chỉ kéo
+precision xuống.
 
 > **Lưu ý về Bảng 4 trong paper.** Paper in **cùng một giá trị** ở cột Accuracy
 > và cột F1 (0,558 hai lần, rồi 0,624 hai lần). Đây là hai đại lượng khác nhau
-> và nói chung không bằng nhau — hơn nữa F1 in ra đúng bằng `2PR/(P+R)` của
-> precision và recall in ra. Nhiều khả năng cột Accuracy chỉ là bản sao của F1.
-> Repo này báo cả hai: `f1` là con số để so sánh, `accuracy` là
-> `(TP+TN)/tổng` thật.
+> — F1 in ra đúng bằng `2PR/(P+R)` của precision và recall in ra. Nhiều khả
+> năng cột Accuracy chỉ là bản sao của F1. Paper cũng không nói rõ đơn vị chấm
+> là ảnh hay câu hỏi; repo này chấm theo câu hỏi nên số không so trực tiếp
+> được với bảng của paper.
 
 ### "Có nhắc tới Cardiomegaly không?" được quyết định thế nào
 
@@ -288,6 +288,24 @@ nửa số ảnh nó chỉ vào chỗ có ích, và một phần năm thì thự
 Lưu ý `Mean IoU` ở đây (0,133) thấp hơn nhiều so với `mIoU(TP)` ở Bảng 5
 (0,615), vì bảng này tính cả những lần trượt, còn bảng kia chỉ trung bình trên
 những lần trúng.
+
+### Kết hợp: trả lời đúng VÀ chỉ đúng chỗ (`evaluate.py:eval_grounding`)
+
+Bảng 5 và 6 giữ nguyên giao thức Section 3.2: box của cả ảnh đem so với mọi box
+bác sĩ vẽ. Vì vậy một câu hỏi không bao giờ bị yêu cầu chỉ vào *đúng* tổn
+thương mà nó hỏi. Phần `grounding` bổ sung chấm theo từng câu:
+
+- **`hit_rate`**: tỉ lệ câu hỏi có ít nhất một box dự đoán đạt IoU ≥ 0,3 với box
+  đáp án của chính câu đó (`bbox_fixed_orig`, hoặc `bbox_orig` khi dùng
+  `--box-source published`). Trả lời không có box thì tính là trượt.
+- **`mean_best_iou`**: IoU tốt nhất của mỗi câu, lấy trung bình (không có box
+  thì tính 0).
+- **`grounded_accuracy`**: câu được tính đúng khi **vừa** trả lời đúng (theo
+  Bảng 4) **vừa** có box trúng. Câu có đáp án "No" thì không có tổn thương để
+  chỉ, nên phải trả lời đúng và không kèm box nào.
+
+Oracle đạt 1,000 cho cả ba số. Đây là bằng chứng phần chấm theo câu hỏi không
+còn bị giới hạn trần recall ~0,47 như Bảng 5.
 
 ---
 
