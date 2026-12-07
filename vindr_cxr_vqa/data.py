@@ -64,6 +64,7 @@ class MedGemmaCollator:
         if self.pad_id is None:
             self.pad_id = self.tokenizer.eos_token_id
         self.image_token_ids = _image_token_ids(processor)
+        self.image_token_id = _image_token_id(processor)
 
     # ------------------------------------------------------------------
     def __call__(self, batch: list[dict]) -> dict:
@@ -73,11 +74,13 @@ class MedGemmaCollator:
             raise RuntimeError("every sample in the batch failed to encode")
 
         width = max(e["input_ids"].size(0) for e in encoded)
-        input_ids, labels, attn, pos = [], [], [], []
+        input_ids, labels, attn, ttype, pos = [], [], [], [], []
         for e in encoded:
             pad = width - e["input_ids"].size(0)
             input_ids.append(torch.cat(
                 [e["input_ids"], e["input_ids"].new_full((pad,), self.pad_id)]))
+            ttype.append(torch.cat(
+                [e["token_type_ids"], e["token_type_ids"].new_zeros(pad)]))
             labels.append(torch.cat(
                 [e["labels"], e["labels"].new_full((pad,), -100)]))
             attn.append(torch.cat(
@@ -89,6 +92,9 @@ class MedGemmaCollator:
             "input_ids": torch.stack(input_ids),
             "labels": torch.stack(labels),
             "attention_mask": torch.stack(attn),
+            # Gemma 3 needs these when training: they mark the image tokens,
+            # which attend to each other bidirectionally.
+            "token_type_ids": torch.stack(ttype),
             "pixel_values": torch.cat([e["pixel_values"] for e in encoded]),
         }
         # Boxes are supervised only for samples whose digit span was found.
@@ -127,6 +133,12 @@ class MedGemmaCollator:
         for tid in self.image_token_ids:
             labels[ids == tid] = -100
 
+        ttype = full.get("token_type_ids")
+        if ttype is not None:
+            ttype = ttype[0][: ids.size(0)].long()
+        else:
+            ttype = (ids == self.image_token_id).long()                 if self.image_token_id is not None else torch.zeros_like(ids)
+
         positions = self._locate_digits(target_text, loc_span, n_prompt,
                                         ids.size(0))
         if positions is None:
@@ -135,6 +147,7 @@ class MedGemmaCollator:
         return {
             "input_ids": ids,
             "labels": labels,
+            "token_type_ids": ttype,
             "pixel_values": full["pixel_values"],
             "loc_positions": positions,
             "bbox_target": _normalized_target(record, self.box_source),
@@ -196,6 +209,20 @@ def _image_token_ids(processor) -> list[int]:
         if isinstance(tid, int) and tid >= 0:
             ids.add(tid)
     return sorted(ids)
+
+
+def _image_token_id(processor) -> int | None:
+    """The one id that marks an image-patch position (not boi/eoi)."""
+    tid = getattr(processor, "image_token_id", None)
+    if isinstance(tid, int) and tid >= 0:
+        return tid
+    tok = processor.tokenizer
+    text = getattr(processor, "image_token", None) or getattr(tok, "image_token", None)
+    if isinstance(text, str):
+        tid = tok.convert_tokens_to_ids(text)
+        if isinstance(tid, int) and tid >= 0:
+            return tid
+    return None
 
 
 def digit_token_ids(tokenizer) -> list[int]:
