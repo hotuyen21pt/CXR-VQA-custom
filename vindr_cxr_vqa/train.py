@@ -15,9 +15,12 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import sys
+import time
 
 import torch
-from transformers import AutoProcessor, Trainer, TrainingArguments
+from transformers import (AutoProcessor, Trainer, TrainerCallback,
+                          TrainingArguments)
 
 from .config import load_config
 from .data import MedGemmaCollator, VinDrCXRVQADataset, digit_token_ids
@@ -136,6 +139,32 @@ def build_training_arguments(**kwargs) -> TrainingArguments:
     return TrainingArguments(**kwargs)
 
 
+#: Exit status of a run stopped by ``--deadline`` before its last step: a
+#: checkpoint was saved, no final adapter was written.
+EXIT_STOPPED_AT_DEADLINE = 3
+
+
+class StopAtDeadline(TrainerCallback):
+    """Save a checkpoint and stop once the wall clock passes ``deadline``.
+
+    A Kaggle session is cut at 12 h and keeps nothing of a run that did not
+    finish, so a long fine-tune has to end the session itself: stopping on a
+    fresh checkpoint loses no steps, where being killed loses everything since
+    the last ``save_steps`` boundary -- and the archive cell after it.
+    """
+
+    def __init__(self, deadline: float):
+        self.deadline = deadline
+        self.stopped = False
+
+    def on_step_end(self, args, state, control, **kwargs):
+        if time.time() >= self.deadline:
+            self.stopped = True
+            control.should_save = True
+            control.should_training_stop = True
+        return control
+
+
 def latest_checkpoint(out_dir: str) -> str | None:
     """Newest ``checkpoint-N`` directory under ``out_dir``, by step number."""
     if not os.path.isdir(out_dir):
@@ -169,6 +198,9 @@ def main() -> None:
     ap.add_argument("--output-dir", default=None)
     ap.add_argument("--max-steps", type=int, default=-1,
                     help="cap the run; useful for a smoke test")
+    ap.add_argument("--deadline", type=float, default=None,
+                    help="Unix time at which to save a checkpoint and stop; "
+                         "exit status 3 means stopped before the last step")
     ap.add_argument("--resume", default=None,
                     help="checkpoint directory, 'auto' for the newest one, or "
                          "'none' to start fresh even when checkpoints exist")
@@ -254,7 +286,22 @@ def main() -> None:
         bbox_loss_fn=bbox_loss_fn,
         lambda_bbox=cfg.loss.lambda_bbox,
     )
+    stopper = None
+    if args.deadline:
+        stopper = StopAtDeadline(args.deadline)
+        trainer.add_callback(stopper)
+        print(f"[train] will save and stop at "
+              f"{time.strftime('%H:%M', time.localtime(args.deadline))} "
+              f"({(args.deadline - time.time()) / 60:.0f} min from now)")
     trainer.train(resume_from_checkpoint=resume)
+
+    state = trainer.state
+    if stopper and stopper.stopped and state.global_step < state.max_steps:
+        # Not the final adapter: writing it here would let inference score a
+        # partly trained model as if it were the result.
+        print(f"[train] stopped at the deadline, step {state.global_step} of "
+              f"{state.max_steps}; checkpoint saved, resume with --resume auto")
+        sys.exit(EXIT_STOPPED_AT_DEADLINE)
 
     # The adapter lands in out_dir itself, next to the checkpoint-N folders,
     # so --adapter <out_dir> is what inference loads.

@@ -89,12 +89,31 @@ def answer(model, processor, cfg, records: list[dict], images: list,
     return [t.strip() for t in decoded]
 
 
+def done_rows(out_path: str) -> list[dict]:
+    """Complete prediction rows already in ``out_path`` (none if it is absent)."""
+    rows = []
+    if os.path.isfile(out_path):
+        with open(out_path, encoding="utf-8") as fh:
+            for line in fh:
+                try:
+                    row = json.loads(line)
+                except ValueError:
+                    continue          # the half-written last line of a killed run
+                if isinstance(row, dict) and "sample_id" in row:
+                    rows.append(row)
+    return rows
+
+
 def run(cfg, split: str, adapter: str | None, out_path: str,
         limit: int | None, batch_size: int,
-        load_in_4bit: bool | None = None) -> str:
-    processor = load_processor(cfg, adapter)
-    model = load_model(cfg, adapter, load_in_4bit)
+        load_in_4bit: bool | None = None, resume: bool = False,
+        model=None, processor=None) -> str:
+    """Generate over ``split`` into ``out_path``.
 
+    ``model`` / ``processor`` reuse ones already loaded (the infer notebook
+    keeps one in memory); otherwise they are loaded from ``cfg`` + ``adapter``.
+    ``resume`` keeps the rows ``out_path`` already holds and predicts the rest.
+    """
     path = os.path.join(cfg.paths.processed_dir, f"{split}.jsonl")
     with open(path, encoding="utf-8") as fh:
         records = [json.loads(line) for line in fh if line.strip()]
@@ -103,9 +122,26 @@ def run(cfg, split: str, adapter: str | None, out_path: str,
     print(f"[infer] {len(records)} QA pairs from {path}")
 
     os.makedirs(os.path.dirname(out_path) or ".", exist_ok=True)
-    written = 0
+    kept = done_rows(out_path) if resume else []
+    done = {r["sample_id"] for r in kept}
+    total = len(records)
+    records = [r for r in records if r["sample_id"] not in done]
+    if resume:
+        print(f"[infer] resume: {len(done)} already in {out_path}, "
+              f"{len(records)} to go")
+        if not records:
+            return out_path
+    written = len(done)
+
+    if processor is None:
+        processor = load_processor(cfg, adapter)
+    if model is None:
+        model = load_model(cfg, adapter, load_in_4bit)
 
     with open(out_path, "w", encoding="utf-8") as out:
+        # rewrite what survived (a killed run can leave half a line) and go on
+        for row in kept:
+            out.write(json.dumps(row, ensure_ascii=False) + "\n")
         for start in range(0, len(records), batch_size):
             chunk = records[start:start + batch_size]
             images = [
@@ -124,7 +160,8 @@ def run(cfg, split: str, adapter: str | None, out_path: str,
                     "gt_location": r["gt_location"],
                 }, ensure_ascii=False) + "\n")
                 written += 1
-            print(f"[infer] {written}/{len(records)}", end="\r", flush=True)
+            out.flush()           # a run stopped mid-split keeps every finished batch
+            print(f"[infer] {written}/{total}", end="\r", flush=True)
 
     print(f"\n[infer] wrote {out_path}")
     return out_path
@@ -139,6 +176,9 @@ def main() -> None:
     ap.add_argument("--out", default=None)
     ap.add_argument("--limit", type=int, default=None)
     ap.add_argument("--batch-size", type=int, default=4)
+    ap.add_argument("--resume", action="store_true",
+                    help="keep the rows already in --out and predict only the "
+                         "rest, so a run cut short continues in the next session")
     ap.add_argument("--no-4bit", action="store_true",
                     help="force full-precision weights, overriding the config")
     args = ap.parse_args()
@@ -149,7 +189,7 @@ def main() -> None:
                                    f"preds_{args.split}_{tag}.jsonl")
     # None means "whatever train.load_in_4bit says"; --no-4bit forces it off.
     run(cfg, args.split, args.adapter, out, args.limit, args.batch_size,
-        load_in_4bit=False if args.no_4bit else None)
+        load_in_4bit=False if args.no_4bit else None, resume=args.resume)
     print("[infer] next: python -m vindr_cxr_vqa.evaluate "
           f"--pred {out} --split {args.split}")
 

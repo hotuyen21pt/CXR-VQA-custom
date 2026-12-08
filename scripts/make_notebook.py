@@ -79,7 +79,40 @@ answers the text question correctly and then emits a corner box — it has
 learned the `<loc_...>` syntax but not where to put it."""
 
 SETUP = '''\
-import os, sys, glob, json, shutil, subprocess
+import os, sys, glob, json, shutil, subprocess, time
+
+# ---------------------------------------------------------------------------
+# Session clock. Kaggle cuts a GPU session at 12 h and keeps NOTHING of a run
+# that did not finish -- not the checkpoints, not the predictions. Every long
+# step below therefore stops in time for the last cell to archive the outputs.
+SESSION_T0 = time.time()
+SESSION_LIMIT_MIN = 690   # 11 h 30 of the 12 h limit
+SAVE_RESERVE_MIN = 15     # kept for the save cell at the end
+SKIP_REST = ""            # set once a step had to stop; later steps only say so
+
+def minutes_left():
+    """Minutes left before the save cell must start."""
+    return SESSION_LIMIT_MIN - SAVE_RESERVE_MIN - (time.time() - SESSION_T0) / 60
+
+def run(cmd):
+    """Run a step in a subprocess, stopped when the session clock runs out."""
+    global SKIP_REST
+    left = minutes_left()
+    if SKIP_REST or left < 1:
+        SKIP_REST = SKIP_REST or "out of session time"
+        print("skipped --", SKIP_REST, ":", " ".join(map(str, cmd[2:])))
+        return 124
+    print("$", " ".join(map(str, cmd)), f"   [{left:.0f} min left]", flush=True)
+    t0 = time.time()
+    try:
+        rc = subprocess.run([str(c) for c in cmd], timeout=left * 60).returncode
+    except subprocess.TimeoutExpired:
+        SKIP_REST = "out of session time"
+        print(f"  -> stopped after {(time.time() - t0) / 60:.0f} min: out of session "
+              "time. It continues next session from the saved output.")
+        return 124
+    print(f"  -> exit {rc} in {(time.time() - t0) / 60:.1f} min", flush=True)
+    return rc
 
 # ---------------------------------------------------------------------------
 # Optional explicit paths. Leave empty to search the attached inputs.
@@ -197,11 +230,11 @@ NEEDS = {
                   "def eval_boxes", "def eval_grounding"],
     "data":      ['"token_type_ids": torch.stack(ttype)'],
     "train":     ["def latest_checkpoint", "def warn_if_nothing_will_be_saved",
-                  "def build_training_arguments"],
+                  "def build_training_arguments", "class StopAtDeadline"],
     "losses":    ["self.to(logits.device)"],
     "results":   ["def render"],
     "preflight": ["def check_model"],
-    "infer":     ["def run"],
+    "infer":     ["def run", "def done_rows"],
     "boxes":     ["def to_canvas", "def match_any", "def greedy_match"],
 }
 
@@ -508,13 +541,36 @@ N_EVAL = None      # cap the QA pairs for a quick pass; None = whole split
 OUT = "/kaggle/working/outputs"
 PRED_BASE = f"{OUT}/preds_val_base.jsonl"
 PRED_FT   = f"{OUT}/preds_val_ft.jsonl"
+os.makedirs(OUT, exist_ok=True)
 
-cmd = [sys.executable, "-m", "vindr_cxr_vqa.infer", "--config", CFG_PATH,
-       "--split", "val", "--batch-size", str(INFER_BATCH),
-       "--out", PRED_BASE]
-if N_EVAL:
-    cmd += ["--limit", str(N_EVAL)]
-!{" ".join(cmd)}'''
+# A previous session's output, attached as an input, brings its predictions
+# and scores back: the 1.5-2 h baseline is not paid again every session.
+for pat in ("preds_*.jsonl", "eval_*.json"):
+    for src in glob.glob(f"/kaggle/input/**/{pat}", recursive=True):
+        dst = os.path.join(OUT, os.path.basename(src))
+        if not os.path.exists(dst) or os.path.getsize(src) > os.path.getsize(dst):
+            shutil.copy2(src, dst)
+            print("restored", dst, "from", src)
+
+def predict(pred, adapter=None):
+    """Generate over the val split, continuing a file a past session began."""
+    cmd = [sys.executable, "-m", "vindr_cxr_vqa.infer", "--config", CFG_PATH,
+           "--split", "val", "--batch-size", INFER_BATCH, "--out", pred, "--resume"]
+    if adapter:
+        cmd += ["--adapter", adapter]
+    if N_EVAL:
+        cmd += ["--limit", N_EVAL]
+    return run(cmd) == 0
+
+def n_rows(path):
+    return sum(1 for _ in open(path, encoding="utf-8")) if os.path.isfile(path) else 0
+
+N_VAL = N_EVAL or n_rows(os.path.join(PROCESSED_ROOT, "data", "processed", "val.jsonl"))
+if n_rows(PRED_BASE) >= N_VAL:
+    print(f"baseline predictions complete ({n_rows(PRED_BASE)} rows) -> skipped")
+    BASE_DONE = True
+else:
+    BASE_DONE = predict(PRED_BASE)'''
 
 BASELINE_EVAL = '''\
 def score(pred, tag):
@@ -527,7 +583,10 @@ def score(pred, tag):
             capture_output=True, text=True)
         print(r.stdout or r.stderr)
 
-score(PRED_BASE, "base")'''
+if BASE_DONE:
+    score(PRED_BASE, "base")
+else:
+    print("baseline not finished this session -> scored next session")'''
 
 MD_TRAIN = """\
 ## 3. Fine-tune
@@ -574,9 +633,17 @@ if RESUME:
     # /kaggle/working is wiped between sessions, so a previous run comes back
     # as an attached input and has to be copied into place before
     # --resume auto can see it.
-    for src in glob.glob("/kaggle/input/*/medgemma-lora"):
-        print("found previous checkpoints:", src)
-        shutil.copytree(src, ADAPTER, dirs_exist_ok=True)
+    # A notebook output mounts at /kaggle/input/<name>/outputs/medgemma-lora,
+    # or deeper under /kaggle/input/notebooks/<user>/<name>/, so search every
+    # depth and take the copy that got furthest.
+    def _step(d):
+        steps = [int(c.rsplit("-", 1)[1]) for c in glob.glob(f"{d}/checkpoint-*")
+                 if c.rsplit("-", 1)[1].isdigit()]
+        return max(steps, default=0)
+    prev = sorted(glob.glob("/kaggle/input/**/medgemma-lora", recursive=True), key=_step)
+    if prev and _step(prev[-1]):
+        print(f"found previous checkpoints: {prev[-1]} (step {_step(prev[-1])})")
+        shutil.copytree(prev[-1], ADAPTER, dirs_exist_ok=True)
 
 done = sorted(glob.glob(f"{ADAPTER}/checkpoint-*"),
               key=lambda s: int(s.rsplit("-", 1)[1]))
@@ -588,9 +655,16 @@ if done:
     # so a run that previously decayed to ~0 at its own cap picks the
     # learning rate back up rather than continuing at zero.
 
-!{sys.executable} -m vindr_cxr_vqa.train --config {CFG_PATH} \\
-    --output-dir {ADAPTER} --max-steps {MAX_STEPS} \\
-    --resume {"auto" if RESUME else "none"}'''
+# Stop on a saved checkpoint before the session runs out, so the save cell
+# below still archives it (exit 3 = stopped early, resumes next session).
+rc = run([sys.executable, "-m", "vindr_cxr_vqa.train", "--config", CFG_PATH,
+          "--output-dir", ADAPTER, "--max-steps", MAX_STEPS,
+          "--resume", "auto" if RESUME else "none",
+          "--deadline", time.time() + max(0.0, minutes_left() - 2) * 60])
+if rc == 3:
+    SKIP_REST = "training stopped at the session deadline"
+elif rc not in (0, 124):
+    raise SystemExit(f"training failed (exit {rc}) -- see the log above")'''
 
 CHECKPOINTS = '''\
 # What actually got saved.
@@ -600,10 +674,15 @@ for p in sorted(glob.glob(f"{ADAPTER}/checkpoint-*"),
                for r, _, fs in os.walk(p) for f in fs) / 2**20
     print(f"{os.path.basename(p):<20} {size:7.1f} MB")
 
-adapter_files = [f for f in os.listdir(ADAPTER) if not f.startswith("check")]
+adapter_files = [f for f in os.listdir(ADAPTER) if not f.startswith("check")] \\
+    if os.path.isdir(ADAPTER) else []
 print("\\nfinal adapter:", adapter_files)
-assert any(f.startswith("adapter_model") for f in adapter_files), \\
-    "no adapter weights were written — training did not finish"'''
+TRAIN_DONE = any(f.startswith("adapter_model") for f in adapter_files)
+if not TRAIN_DONE:
+    # Not an error to stop on: the save cell must still run so the
+    # checkpoints carry over. The fine-tuned rows wait for a later session.
+    SKIP_REST = SKIP_REST or "training not finished"
+    print("no final adapter yet --", SKIP_REST, "-> evaluation runs in a later session")'''
 
 MD_EVAL = """\
 ## 4. Final results
@@ -616,20 +695,19 @@ Table 6 (per-image localization quality) on **both** splits:
 * **test** — 300 held-out images, the final result."""
 
 EVAL = '''\
-cmd = [sys.executable, "-m", "vindr_cxr_vqa.infer", "--config", CFG_PATH,
-       "--split", "val", "--adapter", ADAPTER,
-       "--batch-size", str(INFER_BATCH), "--out", PRED_FT]
-if N_EVAL:
-    cmd += ["--limit", str(N_EVAL)]
-!{" ".join(cmd)}
-
-score(PRED_FT, "ft")'''
+if SKIP_REST:
+    print("skipped --", SKIP_REST)
+elif n_rows(PRED_FT) >= N_VAL or predict(PRED_FT, ADAPTER):
+    score(PRED_FT, "ft")
+else:
+    print("fine-tuned predictions not finished -> continued next session")'''
 
 COMPARE = '''\
 # Final tables, baseline vs fine-tuned, with the published numbers alongside.
 from IPython.display import Markdown, display
 
-for split in ("val", "test"):
+for split in ("val", "test") if all(
+        os.path.isfile(f"{OUT}/eval_{s}_{t}.json") for s in ("val", "test") for t in ("base", "ft")) else ():
     subprocess.run([sys.executable, "-m", "vindr_cxr_vqa.results",
                     "--base", f"{OUT}/eval_{split}_base.json",
                     "--ft",   f"{OUT}/eval_{split}_ft.json",
@@ -645,9 +723,10 @@ Figure 2 of the paper: ground truth in green, zero-shot prediction in yellow,
 fine-tuned prediction in red."""
 
 VIS = '''\
-!{sys.executable} -m vindr_cxr_vqa.visualize --config {CFG_PATH} \\
-    --pred-base {PRED_BASE} --pred-ft {PRED_FT} \\
-    --split val --n 6 --out {OUT}/figures
+if os.path.isfile(PRED_BASE) and n_rows(PRED_FT) >= N_VAL:
+    run([sys.executable, "-m", "vindr_cxr_vqa.visualize", "--config", CFG_PATH,
+         "--pred-base", PRED_BASE, "--pred-ft", PRED_FT,
+         "--split", "val", "--n", "6", "--out", f"{OUT}/figures"])
 
 from IPython.display import Image, display
 for p in sorted(glob.glob(f"{OUT}/figures/*.png"))[:6]:
@@ -657,6 +736,10 @@ for p in sorted(glob.glob(f"{OUT}/figures/*.png"))[:6]:
 SAVE = '''\
 # /kaggle/working is wiped when the session ends — archive what matters so it
 # survives as notebook output, and so a later session can resume from it.
+# This cell always runs: the steps above stop on the session clock.
+print(f"session: {(time.time() - SESSION_T0) / 60:.0f} min used"
+      + (f" -- stopped early: {SKIP_REST}" if SKIP_REST else ""))
+os.makedirs(ADAPTER, exist_ok=True)
 shutil.make_archive("/kaggle/working/medgemma-lora", "zip", ADAPTER)
 print("adapter archive: "
       f"{os.path.getsize('/kaggle/working/medgemma-lora.zip') / 2**20:.1f} MB")
