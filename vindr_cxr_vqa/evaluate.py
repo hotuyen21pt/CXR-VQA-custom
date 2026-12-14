@@ -6,6 +6,10 @@ object per QA pair -- and reports
 * **Table 4**  VQA, scored per question: the yes/no of Yes_No / Is_there
   questions, the asked finding for the open ones. Accuracy, Precision,
   Recall, F1, split into ``binary`` and ``open``
+* **Table 4, paper protocol** (``vqa_image``)  Section 3.2's text-based
+  lesion classification: per image, the pathologies any answer names
+  against the pathologies boxed on it, micro-averaged over image x 14
+  classes. This is the number comparable with the paper's Table 4
 * **Table 5**  bounding-box detection at IoU >= 0.3 as Section 3.2 states it:
   every box of an image against every radiologist box. Precision, Recall,
   F1, and mIoU over true positives only
@@ -250,6 +254,71 @@ def eval_vqa(pred_by_sample: dict[str, str], records: list[dict],
     }
     out["_correct_ids"] = correct_ids
     return out
+
+
+def eval_vqa_image(preds_by_image: dict[str, list[str]],
+                   index: dict[str, dict],
+                   asked: dict[str, set[str]] | None = None) -> dict:
+    """Table 4 as Section 3.2 words it: text-based lesion classification.
+
+    Each image is one multi-label decision over the 14 pathologies. Ground
+    truth is ``asked[image]``, the findings the image's questions are about,
+    when given; otherwise every pathology a radiologist boxed on the image.
+    The released QA asks about one finding per image while images carry 2-10
+    boxed classes, so with the boxed reading even the reference answers
+    reach a recall of only 0.29 -- the paper's 0.83 / 0.93 are only reachable
+    with the asked reading, which is therefore the default in ``main``. The
+    prediction is every pathology that ANY of the image's answers claims
+    (not negated). Each (image, pathology) pair is then TP, FP, FN or TN,
+    micro-averaged over all images. Whether a single question was answered
+    right does not enter: an answer that names a disease the image lacks is
+    a FP whatever it was asked, and a boxed disease no answer names is a FN.
+
+    The paper prints the same value under Accuracy and F1 (0.558, 0.624);
+    those are not equal in general, and its F1 is exactly 2PR/(P+R) of its
+    printed P and R, so ``f1`` is the number to compare. ``accuracy`` here is
+    the genuine (TP+TN)/total over all image-pathology decisions.
+    """
+    tp = fp = fn = tn = 0
+    per_class: dict[str, list[int]] = {c: [0, 0, 0] for c in PATHOLOGIES}
+    n_images = 0
+    for iid, texts in preds_by_image.items():
+        img = index.get(iid)
+        if img is None:
+            continue
+        n_images += 1
+        if asked is not None:
+            gt = asked.get(iid, set()) & set(PATHOLOGIES)
+        else:
+            gt = {b["class_name"] for b in img.get("boxes_raw", [])} \
+                & set(PATHOLOGIES)
+        pred = set().union(*(mentioned(t) for t in texts)) if texts else set()
+        for cls in PATHOLOGIES:
+            g, p = cls in gt, cls in pred
+            if g and p:
+                tp += 1
+                per_class[cls][0] += 1
+            elif p:
+                fp += 1
+                per_class[cls][1] += 1
+            elif g:
+                fn += 1
+                per_class[cls][2] += 1
+            else:
+                tn += 1
+    p, r, f = prf(tp, fp, fn)
+    total = tp + fp + fn + tn
+    return {
+        "unit": "image",
+        "gt": "asked" if asked is not None else "boxed",
+        "n_images": n_images,
+        "accuracy": round((tp + tn) / total, 4) if total else 0.0,
+        "precision": round(p, 4), "recall": round(r, 4), "f1": round(f, 4),
+        "tp": tp, "fp": fp, "fn": fn, "tn": tn,
+        "per_class": {c: dict(zip(("precision", "recall", "f1"),
+                                  (round(v, 4) for v in prf(*per_class[c]))))
+                      for c in PATHOLOGIES},
+    }
 
 
 # --------------------------------------------------------------------------
@@ -546,6 +615,12 @@ def main() -> None:
     match = args.match or cfg.eval.match
     vqa = eval_vqa(by_sample, records, index)
     correct = vqa.pop("_correct_ids")
+    asked: dict[str, set[str]] = defaultdict(set)
+    for r in records:
+        asked[r["image_id"]].add(r["gt_finding"])
+    vqa_img = eval_vqa_image(preds, index, asked)
+    vqa_img["boxed_gt"] = {k: v for k, v in eval_vqa_image(preds, index).items()
+                           if k not in ("per_class", "unit")}
     det, loc = eval_boxes(
         preds, index, cfg.eval.iou_threshold, cfg.eval.good_localization_iou,
         cfg.eval.acceptable_localization_iou, space, match, args.gt_source)
@@ -559,8 +634,8 @@ def main() -> None:
                            "scored_questions": vqa["n_questions"],
                            "strict": bool(args.strict)},
               "format": diag,
-              "vqa": vqa, "detection": det, "localization": loc,
-              "grounding": grd}
+              "vqa": vqa, "vqa_image": vqa_img, "detection": det,
+              "localization": loc, "grounding": grd}
 
     print(f"\n=== {tag}  (split={args.split}, space={space}, match={match}) ===")
     print(f"\nTable 4 -- VQA, per question (n={vqa['n_questions']})")
@@ -572,6 +647,18 @@ def main() -> None:
           f"tn {b['tn']}, {b['n_unparsed']} without a yes/no)")
     print(f"  open questions     P {o['precision']:.3f}  R {o['recall']:.3f}  "
           f"F1 {o['f1']:.3f}   (tp {o['tp']} fp {o['fp']} fn {o['fn']})")
+    vi = vqa_img
+    print(f"\nTable 4 -- VQA, paper protocol: lesions named per image "
+          f"(n={vi['n_images']} images x {len(PATHOLOGIES)} pathologies)")
+    print(f"  Precision {vi['precision']:.3f}   Recall {vi['recall']:.3f}"
+          f"   F1 {vi['f1']:.3f}   (accuracy {vi['accuracy']:.3f}; the paper's "
+          "Acc column repeats its F1)")
+    print(f"  tp {vi['tp']} fp {vi['fp']} fn {vi['fn']} tn {vi['tn']}"
+          "   (ground truth: the findings the image's questions ask about)")
+    vb = vi["boxed_gt"]
+    print(f"  vs every boxed lesion: P {vb['precision']:.3f}  R "
+          f"{vb['recall']:.3f}  F1 {vb['f1']:.3f}   (unasked lesions count "
+          "as FN; the reference answers only reach R 0.29 this way)")
     print(f"\nTable 5 -- Bounding-box detection (IoU>={det['iou_threshold']}, "
           f"gt={args.gt_source})")
     print(f"  Precision {det['precision']:.3f}   Recall {det['recall']:.3f}"

@@ -704,6 +704,23 @@ def test_vqa_scores_each_question_on_its_own_terms():
     assert v["_correct_ids"] == {"a", "c"}
 
 
+def test_paper_table_4_pools_every_answer_of_an_image():
+    from vindr_cxr_vqa.evaluate import PATHOLOGIES, eval_vqa_image
+    index = {"i": {"boxes_raw": [{"class_name": "Cardiomegaly"},
+                                 {"class_name": "Pleural effusion"}]}}
+    # Yes/no wording is irrelevant: only which lesions the answers name.
+    preds = {"i": ["Yes, there is cardiomegaly.",
+                   "Cardiomegaly and atelectasis.",
+                   "No pneumothorax is seen."]}        # negated: not claimed
+    v = eval_vqa_image(preds, index)                  # every boxed lesion
+    assert (v["tp"], v["fp"], v["fn"]) == (1, 1, 1)   # effusion never named
+    assert v["tn"] == len(PATHOLOGIES) - 3
+    assert v["n_images"] == 1 and v["f1"] == 0.5 and v["gt"] == "boxed"
+    # Ground truth = what the questions asked about: effusion is not a miss.
+    a = eval_vqa_image(preds, index, {"i": {"Cardiomegaly"}})
+    assert (a["tp"], a["fp"], a["fn"]) == (1, 1, 0) and a["gt"] == "asked"
+
+
 def test_combined_score_needs_the_answer_and_its_own_box():
     from vindr_cxr_vqa.evaluate import eval_grounding
     index = _one_image_index([(0, 0, 10, 10), (50, 50, 60, 60)])
