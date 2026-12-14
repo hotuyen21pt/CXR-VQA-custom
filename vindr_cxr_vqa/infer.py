@@ -31,6 +31,19 @@ from .modeling import disable_broken_peft_dispatchers, load_base_model
 from .prompts import build_messages
 
 
+def load_split(cfg, split: str) -> list[dict]:
+    """The QA records of ``split`` from the built dataset."""
+    path = os.path.join(cfg.paths.processed_dir, f"{split}.jsonl")
+    with open(path, encoding="utf-8") as fh:
+        return [json.loads(line) for line in fh if line.strip()]
+
+
+def open_image(cfg, record: dict) -> Image.Image:
+    """The X-ray a record asks about, as RGB."""
+    return Image.open(os.path.join(cfg.paths.dataset_dir, record["image_path"])
+                      ).convert("RGB")
+
+
 def load_model(cfg, adapter: str | None, load_in_4bit: bool | None):
     model, _ = load_base_model(cfg, load_in_4bit=load_in_4bit)
     if adapter:
@@ -115,8 +128,7 @@ def run(cfg, split: str, adapter: str | None, out_path: str,
     ``resume`` keeps the rows ``out_path`` already holds and predicts the rest.
     """
     path = os.path.join(cfg.paths.processed_dir, f"{split}.jsonl")
-    with open(path, encoding="utf-8") as fh:
-        records = [json.loads(line) for line in fh if line.strip()]
+    records = load_split(cfg, split)
     if limit:
         records = records[:limit]
     print(f"[infer] {len(records)} QA pairs from {path}")
@@ -144,11 +156,7 @@ def run(cfg, split: str, adapter: str | None, out_path: str,
             out.write(json.dumps(row, ensure_ascii=False) + "\n")
         for start in range(0, len(records), batch_size):
             chunk = records[start:start + batch_size]
-            images = [
-                Image.open(os.path.join(cfg.paths.dataset_dir, r["image_path"])
-                           ).convert("RGB")
-                for r in chunk
-            ]
+            images = [open_image(cfg, r) for r in chunk]
             for r, text in zip(chunk, answer(model, processor, cfg, chunk,
                                              images)):
                 out.write(json.dumps({

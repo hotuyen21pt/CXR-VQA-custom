@@ -79,7 +79,8 @@ IMAGES = ""
 #: is enough for it. This one imports `load_processor` and `answer` to keep one
 #: model in memory across cells, which an older bundle does not have.
 EXTRA_NEEDS = '''\
-NEEDS["infer"] = ["def run", "def answer", "def load_processor"]
+NEEDS["infer"] = ["def run", "def answer", "def load_processor",
+                   "def load_split", "def open_image"]
 
 '''
 
