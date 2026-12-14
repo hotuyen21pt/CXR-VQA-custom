@@ -506,7 +506,10 @@ def test_an_unknown_argument_is_dropped_loudly_instead_of_raising():
 def _eval_json(f1: float, miou: float) -> dict:
     return {
         "source": "x", "split": "test", "pred_space": "norm1000",
-        "vqa": {"accuracy": 0.5, "precision": 0.4, "recall": 0.8, "f1": f1},
+        "vqa": {"accuracy": 0.9, "precision": 0.9, "recall": 0.9, "f1": 0.9},
+        # Table 4 is set against the paper from the per-image block.
+        "vqa_image": {"accuracy": 0.5, "precision": 0.4, "recall": 0.8,
+                      "f1": f1},
         "detection": {"precision": 0.1, "recall": 0.07, "f1": 0.08,
                       "miou_tp": miou},
         "localization": {"n_images": 300, "iou_ge_0.5_pct": 20.0,

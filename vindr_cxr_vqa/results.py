@@ -38,9 +38,14 @@ PAPER = {
                        "mean_iou_all_preds": 0.133},
     },
 }
+# The paper's Table 4 counts lesions named per image, which is what the
+# scorer's ``vqa_image`` block computes; its per-question ``vqa`` block
+# measures something else and is not set against these numbers.
+PAPER["vqa_image"] = PAPER["vqa"]
 
 TABLES = (
-    ("Table 4 — VQA (text-based lesion classification)", "vqa",
+    ("Table 4 — VQA (text-based lesion classification, per image)",
+     "vqa_image",
      (("accuracy", "Acc."), ("precision", "Prec."),
       ("recall", "Recall"), ("f1", "F1"))),
     ("Table 5 — Bounding-box detection (IoU >= 0.3)", "detection",
@@ -86,7 +91,7 @@ def render(base: dict | None, ft: dict | None, split: str) -> str:
                 + " |",
                 "| --- " * (1 + 2 * len(cols)) + "|"]
         for name, res in runs:
-            got = [_fmt(res[section].get(k) if res else None, k)
+            got = [_fmt(((res or {}).get(section) or {}).get(k), k)
                    for k, _ in cols]
             want = [_fmt(PAPER[section][name].get(k), k) for k, _ in cols]
             out.append(f"| {name} | " + " | ".join(got) + " | "
@@ -94,7 +99,8 @@ def render(base: dict | None, ft: dict | None, split: str) -> str:
         if base and ft:
             deltas = []
             for k, _ in cols:
-                b, f = base[section].get(k), ft[section].get(k)
+                b = (base.get(section) or {}).get(k)
+                f = (ft.get(section) or {}).get(k)
                 deltas.append("—" if b is None or f is None
                               else f"{f - b:+.3f}" if not k.endswith("_pct")
                               else f"{f - b:+.1f}")
@@ -102,8 +108,8 @@ def render(base: dict | None, ft: dict | None, split: str) -> str:
                        + " | ".join("" for _ in cols) + " |")
         out.append("")
 
-    if base and ft:
-        b, f = base["vqa"]["f1"], ft["vqa"]["f1"]
+    if base and ft and base.get("vqa_image") and ft.get("vqa_image"):
+        b, f = base["vqa_image"]["f1"], ft["vqa_image"]["f1"]
         rel = 100 * (f - b) / b if b else 0.0
         out += [f"**VQA F1: {b:.3f} -> {f:.3f} ({rel:+.1f}%).** "
                 f"The paper reports 0.558 -> 0.624 (+11.8%).", ""]
