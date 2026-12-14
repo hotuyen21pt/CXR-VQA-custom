@@ -564,6 +564,10 @@ class Handler(BaseHTTPRequestHandler):
                 "difficulty": r.get("difficulty"),
                 "gt_finding": r.get("gt_finding"),
                 "box_label_consistent": r.get("box_label_consistent"),
+                # So the viewer can draw the asked lesion as soon as the
+                # question is picked, before the model has answered.
+                "target_box": describe_target(
+                    r, eng.index.get(r["image_id"]), r["question"]),
             } for r in page],
         }
 
@@ -683,7 +687,13 @@ class Handler(BaseHTTPRequestHandler):
         with open(target, "rb") as fh:
             body = fh.read()
         ctype = mimetypes.guess_type(target)[0] or "application/octet-stream"
-        self._send(200, body, ctype)
+        # Vite names every asset by its content hash, so those may be cached
+        # forever; index.html is what points at the current hashes, and a
+        # cached copy keeps a rebuilt UI from ever reaching the browser.
+        cache = ("public, max-age=31536000, immutable"
+                 if "/assets/" in target.replace(os.sep, "/")
+                 else "no-cache")
+        self._send(200, body, ctype, {"Cache-Control": cache})
 
 
 # --------------------------------------------------------------------------

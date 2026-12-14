@@ -42,10 +42,9 @@ function Waiting({ elapsed, expected }) {
 }
 
 export default function Viewer({
-  src, result, showGt, showPred, onToggleGt, onTogglePred,
+  src, result, target, showGt, showPred, onToggleGt, onTogglePred,
   busy, elapsed, expected, empty,
 }) {
-  const target = result?.target_box
   const predBoxes = result?.pred_boxes || []
 
   return (

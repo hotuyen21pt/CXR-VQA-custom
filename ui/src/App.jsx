@@ -94,6 +94,14 @@ export default function App() {
 
   const canRun = Boolean(upload ? question.trim() : selected)
 
+  // The asked lesion's box: from the answer once there is one, otherwise
+  // from the picked question, so it shows before the model has run. A
+  // question edited away from the dataset's may ask about something else,
+  // so it has none.
+  const target = result ? result.target_box
+    : selected && !upload && question.trim() === selected.question.trim()
+      ? selected.target_box : null
+
   function pickSample(s) {
     setUpload(null)
     setSelected(s)
@@ -196,6 +204,7 @@ python -m vindr_cxr_vqa.serve --adapter outputs/medgemma-lora --host 0.0.0.0
             <Viewer
               src={src}
               result={result}
+              target={target}
               showGt={showGt}
               showPred={showPred}
               onToggleGt={() => setShowGt((v) => !v)}
