@@ -16,9 +16,10 @@ import pytest
 
 from vindr_cxr_vqa.config import Config
 from vindr_cxr_vqa.constants import LOC_NORM_RANGE
-from vindr_cxr_vqa.serve import (describe_boxes, describe_gt, mock_answer,
-                                 newest_checkpoint, pred_space, resolve_adapter,
-                                 split_answer, to_rel)
+from vindr_cxr_vqa.serve import (describe_boxes, describe_gt, describe_target,
+                                 mock_answer, newest_checkpoint, pred_space,
+                                 resolve_adapter, split_answer, target_iou,
+                                 to_rel)
 
 
 # --------------------------------------------------------------------------
@@ -143,6 +144,48 @@ def test_an_image_with_no_ground_truth_has_nothing_to_score_against():
     assert describe_gt(None) == []
     boxes = describe_boxes("<loc_1_1_9_9>", "norm1000", 10, 10, [], 0.3)
     assert boxes[0]["best_iou"] is None
+
+
+# --------------------------------------------------------------------------
+# the asked lesion's own box: the only ground truth the demo draws
+# --------------------------------------------------------------------------
+_IMG = {"width": 200, "height": 100}
+
+
+def _rec(**kw):
+    r = {"question": "Where is the Cardiomegaly?", "gt_finding": "Cardiomegaly",
+         "bbox_orig": [0.0, 0.0, 50.0, 50.0],
+         "bbox_fixed_orig": [100.0, 0.0, 200.0, 100.0]}
+    r.update(kw)
+    return r
+
+
+def test_target_is_the_questions_own_fixed_box():
+    t = describe_target(_rec(), _IMG, "Where is the Cardiomegaly?")
+    assert t["class_name"] == "Cardiomegaly"
+    assert t["pixel"] == [100.0, 0.0, 200.0, 100.0]
+    assert t["rel"] == [0.5, 0.0, 1.0, 1.0]
+
+
+def test_target_falls_back_to_the_published_box():
+    t = describe_target(_rec(bbox_fixed_orig=None), _IMG, " Where is the Cardiomegaly? ")
+    assert t["pixel"] == [0.0, 0.0, 50.0, 50.0]
+
+
+def test_an_edited_question_has_no_target():
+    assert describe_target(_rec(), _IMG, "Is there a nodule?") is None
+
+
+def test_an_upload_has_no_target():
+    assert describe_target(None, None, "Where is the Cardiomegaly?") is None
+
+
+def test_target_iou_scores_the_best_box_against_the_target():
+    t = describe_target(_rec(), _IMG, "Where is the Cardiomegaly?")
+    boxes = [{"pixel": [0.0, 0.0, 10.0, 10.0]}, {"pixel": [100.0, 0.0, 200.0, 100.0]}]
+    assert target_iou(boxes, t) == pytest.approx(1.0)
+    assert target_iou([], t) is None          # no <loc> in the answer
+    assert target_iou(boxes, None) is None    # nothing to score against
 
 
 # --------------------------------------------------------------------------

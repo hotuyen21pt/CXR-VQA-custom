@@ -1,15 +1,14 @@
-// The X-ray with the boxes drawn on it.
+// The X-ray, with the asked lesion's box and the model's boxes drawn on it.
 //
-// Boxes arrive as `rel`, 0-1 of the image's own extent, so they are laid out
-// as percentages of the picture element. That keeps the overlay correct at any
-// rendered size -- the stored PNGs are 224x224 but the browser shows them much
-// larger, and the model's coordinates are in a third space again.
+// Only one ground-truth box is drawn: the one the dataset ties to this
+// question (`target_box`). An image carries every radiologist's box for every
+// finding, often three near-copies of one lesion; drawing them all buries the
+// one the question is about.
 //
-// Colours follow visualize.py / Figure 2: green is ground truth, red is the
-// model.
+// Boxes arrive as `rel`, 0-1 of the image's own extent, and are laid out as
+// percentages, so the overlay is right at any rendered size.
 
-const GT = 'gt'
-const PRED = 'pred'
+import { findingVi } from '../labels.js'
 
 function Box({ rel, kind, label }) {
   const [x1, y1, x2, y2] = rel
@@ -26,49 +25,65 @@ function Box({ rel, kind, label }) {
   )
 }
 
+function Waiting({ elapsed, expected }) {
+  const pct = Math.min(95, (elapsed / Math.max(expected, 1)) * 100)
+  return (
+    <div className="scrim">
+      <div className="wait">
+        <div className="spinner" />
+        <div>Model đang đọc ảnh và trả lời…</div>
+        <div className="bar"><span style={{ width: `${pct}%` }} /></div>
+        <div className="muted small">
+          {Math.round(elapsed)} giây / khoảng {Math.round(expected)} giây
+        </div>
+      </div>
+    </div>
+  )
+}
+
 export default function Viewer({
-  src, result, showGt, showPred, onToggleGt, onTogglePred, busy, empty,
+  src, result, showGt, showPred, onToggleGt, onTogglePred,
+  busy, elapsed, expected, empty,
 }) {
-  const gtBoxes = result?.gt_boxes || []
+  const target = result?.target_box
   const predBoxes = result?.pred_boxes || []
 
   return (
     <div className="viewer">
-      <div className="legend">
-        <label className={showGt ? '' : 'off'}>
-          <input type="checkbox" checked={showGt} onChange={onToggleGt} />
-          <span className="swatch gt" /> Ground truth ({gtBoxes.length})
-        </label>
-        <label className={showPred ? '' : 'off'}>
-          <input type="checkbox" checked={showPred} onChange={onTogglePred} />
-          <span className="swatch pred" /> Dự đoán ({predBoxes.length})
-        </label>
-        {result?.mock && <span className="chip warn">MOCK</span>}
-        {typeof result?.latency_s === 'number' && (
-          <span className="muted">{result.latency_s}s</span>
-        )}
-      </div>
-
       <div className="stage">
-        {empty && <div className="placeholder muted">Chọn một mẫu bên trái, hoặc tải ảnh lên</div>}
+        {empty && (
+          <div className="placeholder muted">
+            <div className="big">🩻</div>
+            Chọn một câu hỏi ở cột bên trái
+          </div>
+        )}
         {src && (
           <div className="frame">
-            <img src={src} alt="chest X-ray" />
-            {showGt && gtBoxes.map((b, i) => (
-              <Box key={`g${i}`} rel={b.rel} kind={GT} label={b.class_name} />
-            ))}
+            <img src={src} alt="Ảnh X-quang ngực" />
+            {showGt && target && (
+              <Box rel={target.rel} kind="gt" label={`Bác sĩ: ${findingVi(target.class_name)}`} />
+            )}
             {showPred && predBoxes.map((b, i) => (
-              <Box
-                key={`p${i}`}
-                rel={b.rel}
-                kind={PRED}
-                label={b.best_iou == null ? 'pred' : `IoU ${b.best_iou.toFixed(2)}`}
-              />
+              <Box key={i} rel={b.rel} kind="pred" label="Model" />
             ))}
-            {busy && <div className="scrim">đang suy luận…</div>}
+            {result?.mock && <span className="chip warn mock">CHẾ ĐỘ THỬ</span>}
+            {busy && <Waiting elapsed={elapsed} expected={expected} />}
           </div>
         )}
       </div>
+
+      {src && (
+        <div className="legend">
+          <label className={showGt ? '' : 'off'}>
+            <input type="checkbox" checked={showGt} onChange={onToggleGt} />
+            <span className="swatch gt" /> Vùng bác sĩ khoanh
+          </label>
+          <label className={showPred ? '' : 'off'}>
+            <input type="checkbox" checked={showPred} onChange={onTogglePred} />
+            <span className="swatch pred" /> Vùng model khoanh
+          </label>
+        </div>
+      )}
     </div>
   )
 }

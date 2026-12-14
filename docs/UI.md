@@ -62,9 +62,40 @@ sánh được trực tiếp.
 ### Lấy adapter từ Kaggle về
 
 Cell cuối của `notebooks/kaggle_train.ipynb` ghi ra
-`/kaggle/working/medgemma-lora.zip` (vài chục MB — LoRA nhỏ, không phải 8 GB).
-Tải từ tab **Output** của notebook, rồi trỏ `--adapter` thẳng vào file zip,
-không cần giải nén tay.
+`/kaggle/working/medgemma-lora.zip`. File khoảng **1 GB**: bên trong có
+adapter cuối (khoảng 150 MB) và mấy checkpoint gần nhất, để session sau train
+tiếp được. Không phải 8 GB, vì trọng số MedGemma gốc không nằm trong đó.
+
+Sau khi fine-tune xong, muốn chạy thử trên máy mình thì làm như sau:
+
+1. Trên Kaggle, mở notebook vừa chạy, vào tab **Output**, tải
+   `medgemma-lora.zip`.
+2. Chép vào `outputs/medgemma-lora.zip` của repo, ghi đè bản cũ. Muốn giữ bản
+   cũ để so sánh thì đổi tên nó trước. Không cần giải nén: `serve` chỉ lấy
+   adapter cuối, bỏ qua các `checkpoint-N`. Nếu file zip mới hơn bản đã giải
+   nén, `serve` tự giải nén lại.
+3. Kiểm tra đúng bản vừa train. Số step nằm trong `trainer_state.json` của
+   các checkpoint đi kèm, và base model phải trùng với MedGemma đang có ở
+   `outputs/models/`:
+   ```bash
+   python - <<'EOF'
+   import json, zipfile
+   z = zipfile.ZipFile('outputs/medgemma-lora.zip')
+   print(json.loads(z.read('adapter_config.json'))['base_model_name_or_path'])
+   for n in z.namelist():
+       if n.endswith('trainer_state.json'):
+           print(n, 'step', json.loads(z.read(n))['global_step'])
+   EOF
+   ```
+   Nếu checkpoint lớn nhất trùng tổng số step của lần train (2805 với 3 epoch),
+   thì adapter cuối chính là bản train xong.
+4. Chạy, theo một trong ba cách bên dưới. Máy không có torch thì dùng Docker
+   ở cách 4: `docker/.env` đã trỏ `ADAPTER=/app/outputs/medgemma-lora.zip`,
+   nên chỉ cần `docker compose -f docker/compose.yaml up serve`.
+
+Trọng số MedGemma gốc (`outputs/models/medgemma-1.5-4b-it/`), ảnh
+(`dataset/`) và `data/processed/` không đổi giữa các lần train. Chỉ có file
+zip adapter là phải thay.
 
 ---
 

@@ -1,20 +1,18 @@
-// Left column: pick a record from a built split, or drop in your own X-ray.
+// Left column: pick a question from the dataset, or drop in your own X-ray.
 //
-// A dataset record brings ground-truth boxes with it, so the answer can be
-// scored on the spot. An uploaded image cannot be scored -- there is nothing
-// to score it against -- which the panel says rather than quietly showing an
-// empty IoU.
+// A dataset question brings the radiologist's box for the lesion it asks
+// about, so the answer can be checked on the spot. An uploaded image has no
+// such box, which the result panel says rather than showing an empty score.
 
 import { useRef } from 'react'
+import { findingVi, typeVi } from '../labels.js'
 
-// What each split means for someone reading an answer. The difference that
-// matters is whether the model was trained on it: a good answer on `train`
-// proves nothing, because it memorised that image.
+// The difference that matters to a viewer is whether the model saw the image
+// while training: a right answer on `train` proves nothing.
 const SPLITS = [
-  ['val', 'Model chưa từng thấy. Bảng 4-6 của paper tính trên tập này — thử ở đây.'],
-  ['test', '300 ảnh held-out. Là TẬP CON của val, không phải split thứ ba.'],
-  ['train', 'Model ĐÃ thấy lúc train. Trả lời đúng ở đây không chứng minh gì; '
-    + 'trả lời sai thì chắc chắn có gì đó hỏng.'],
+  ['val', 'Kiểm định', 'Ảnh model chưa từng thấy. Bảng 4–6 của paper tính trên tập này.'],
+  ['test', 'Kiểm tra', '300 ảnh, là tập con của tập kiểm định.'],
+  ['train', 'Huấn luyện', 'Model đã thấy những ảnh này lúc train.'],
 ]
 
 export default function SamplePicker({
@@ -36,8 +34,10 @@ export default function SamplePicker({
 
   return (
     <aside className="picker">
+      <h2 className="col-title">1 · Chọn câu hỏi</h2>
+
       <div className="tabs">
-        {SPLITS.map(([s, hint]) => (
+        {SPLITS.map(([s, name, hint]) => (
           <button
             key={s}
             className={s === split ? 'tab on' : 'tab'}
@@ -45,16 +45,16 @@ export default function SamplePicker({
             disabled={!counts?.[s]}
             title={hint}
           >
-            {s}
-            {counts?.[s] ? <em>{counts[s].toLocaleString()}</em> : null}
+            {name}
+            {counts?.[s] ? <em>{counts[s].toLocaleString()} câu</em> : null}
           </button>
         ))}
       </div>
 
       {split === 'train' && (
         <p className="notice">
-          Model đã được huấn luyện trên split này — câu trả lời đúng ở đây
-          không nói lên chất lượng. Dùng <strong>val</strong> để đánh giá.
+          Model đã học trên những ảnh này, nên trả lời đúng ở đây không chứng
+          minh gì. Hãy dùng tập <strong>Kiểm định</strong> để đánh giá.
         </p>
       )}
 
@@ -62,15 +62,36 @@ export default function SamplePicker({
         <input
           value={query}
           onChange={(e) => onQuery(e.target.value)}
-          placeholder="Tìm câu hỏi, image_id, bệnh lý…"
+          placeholder="🔍 Tìm theo câu hỏi hoặc tên bệnh…"
         />
         <select value={type} onChange={(e) => onType(e.target.value)}>
           <option value="">Mọi loại câu hỏi</option>
           {questionTypes.map((t) => (
-            <option key={t} value={t}>{t}</option>
+            <option key={t} value={t}>{typeVi(t)}</option>
           ))}
         </select>
       </div>
+
+      <div className="count muted">
+        {loading ? 'Đang tải…' : `Hiện ${samples.length} / ${total.toLocaleString()} câu`}
+      </div>
+
+      <ul className="samples">
+        {samples.map((s) => (
+          <li
+            key={s.sample_id}
+            className={s.sample_id === selectedId && !upload ? 'on' : ''}
+            onClick={() => onSelect(s)}
+          >
+            <div className="finding">
+              {findingVi(s.gt_finding)}
+              <span className="en"> · {s.gt_finding}</span>
+            </div>
+            <div className="q">{s.question}</div>
+            <span className="chip">{typeVi(s.type)}</span>
+          </li>
+        ))}
+      </ul>
 
       <div
         className={`drop ${upload ? 'on' : ''}`}
@@ -95,41 +116,13 @@ export default function SamplePicker({
               className="ghost tiny"
               onClick={(e) => { e.stopPropagation(); onClearUpload() }}
             >
-              bỏ
+              Bỏ ảnh
             </button>
           </>
         ) : (
-          <span className="muted">Hoặc kéo-thả / chọn ảnh X-quang của anh</span>
+          <span className="muted">⬆ Hoặc kéo-thả ảnh X-quang của bạn vào đây</span>
         )}
       </div>
-
-      <div className="count muted">
-        {loading ? 'đang tải…' : `${samples.length} / ${total.toLocaleString()}`}
-      </div>
-
-      <ul className="samples">
-        {samples.map((s) => (
-          <li
-            key={s.sample_id}
-            className={s.sample_id === selectedId && !upload ? 'on' : ''}
-            onClick={() => onSelect(s)}
-          >
-            <div className="q">{s.question}</div>
-            <div className="meta muted">
-              <span className="chip">{s.type}</span>
-              <span>{s.gt_finding}</span>
-              {s.box_label_consistent === false && (
-                <span
-                  className="chip bad"
-                  title="Box công bố thuộc bệnh lý khác; repo đã vá lại (docs/DATA_NOTES.md)"
-                >
-                  box vá
-                </span>
-              )}
-            </div>
-          </li>
-        ))}
-      </ul>
     </aside>
   )
 }

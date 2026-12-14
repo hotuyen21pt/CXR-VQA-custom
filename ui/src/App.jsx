@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
+import { findingVi, typeVi } from './labels.js'
 import Header from './components/Header.jsx'
 import SamplePicker from './components/SamplePicker.jsx'
 import Viewer from './components/Viewer.jsx'
@@ -30,6 +31,11 @@ export default function App() {
   const [busy, setBusy] = useState(false)
   const [runError, setRunError] = useState(null)
 
+  // How long the last answer took: the estimate the progress bar runs
+  // against. ~80 s is a 4B model on a CPU; a GPU answers in seconds.
+  const [expected, setExpected] = useState(80)
+  const [elapsed, setElapsed] = useState(0)
+
   const [showGt, setShowGt] = useState(true)
   const [showPred, setShowPred] = useState(true)
 
@@ -54,6 +60,14 @@ export default function App() {
     const id = setInterval(() => setProbe((n) => n + 1), 3000)
     return () => clearInterval(id)
   }, [health?.state])
+
+  useEffect(() => {
+    if (!busy) return
+    const started = Date.now()
+    setElapsed(0)
+    const id = setInterval(() => setElapsed((Date.now() - started) / 1000), 500)
+    return () => clearInterval(id)
+  }, [busy])
 
   // -- sample list --------------------------------------------------------
   useEffect(() => {
@@ -93,7 +107,7 @@ export default function App() {
     setSelected(null)
     setResult(null)
     setRunError(null)
-    if (!question.trim()) setQuestion('Where is the Cardiomegaly?')
+    setQuestion('What abnormality is present in this chest X-ray?')
   }
 
   const run = useCallback(async () => {
@@ -103,7 +117,9 @@ export default function App() {
       const body = upload
         ? { image_b64: upload.dataUrl, question: question.trim() }
         : { sample_id: selected.sample_id, question: question.trim() || undefined }
-      setResult(await predict(backend, body))
+      const r = await predict(backend, body)
+      setResult(r)
+      if (typeof r.latency_s === 'number' && r.latency_s > 1) setExpected(r.latency_s)
     } catch (e) {
       setResult(null)
       setRunError(e.message)
@@ -136,15 +152,15 @@ export default function App() {
 
       {connError ? (
         <div className="fatal">
-          <h2>Không gọi được backend</h2>
+          <h2>Không kết nối được máy chủ model</h2>
           <p className="mono">{connError}</p>
-          <p>Trên máy có GPU và adapter, chạy:</p>
+          <p>Trên máy có model và adapter, chạy:</p>
           <pre className="raw">
 python -m vindr_cxr_vqa.serve --adapter outputs/medgemma-lora --host 0.0.0.0
           </pre>
           <p>Chỉ muốn thử giao diện, không cần GPU:</p>
           <pre className="raw">python -m vindr_cxr_vqa.serve --mock</pre>
-          <p>Rồi dán địa chỉ nó in ra vào ô <strong>Backend</strong> phía trên.</p>
+          <p>Rồi bấm ⚙ ở góc trên và dán địa chỉ nó in ra vào ô <strong>Máy chủ</strong>.</p>
         </div>
       ) : (
         <main className="layout">
@@ -168,6 +184,15 @@ python -m vindr_cxr_vqa.serve --adapter outputs/medgemma-lora --host 0.0.0.0
           />
 
           <section className="middle">
+            <h2 className="col-title">2 · Ảnh và câu hỏi</h2>
+            {selected && !upload && (
+              <div className="asked">
+                <span className="chip">{typeVi(selected.type)}</span>
+                <span>Bệnh được hỏi: <strong>{findingVi(selected.gt_finding)}</strong>
+                  <span className="muted"> ({selected.gt_finding})</span></span>
+              </div>
+            )}
+
             <Viewer
               src={src}
               result={result}
@@ -176,34 +201,40 @@ python -m vindr_cxr_vqa.serve --adapter outputs/medgemma-lora --host 0.0.0.0
               onToggleGt={() => setShowGt((v) => !v)}
               onTogglePred={() => setShowPred((v) => !v)}
               busy={busy}
+              elapsed={elapsed}
+              expected={expected}
               empty={!src}
             />
 
-            <div className="ask">
-              <textarea
-                value={question}
-                onChange={(e) => setQuestion(e.target.value)}
-                placeholder="Câu hỏi bằng tiếng Anh, ví dụ: Where is the Cardiomegaly?"
-                rows={2}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter' && (e.metaKey || e.ctrlKey) && canRun && !busy) run()
-                }}
-              />
-              <button className="primary" onClick={run} disabled={!canRun || busy}>
-                {busy ? 'Đang chạy…' : 'Chạy'}
-              </button>
-            </div>
-
-            <div className="presets">
-              {presets.map((p) => (
-                <button key={p} className="ghost tiny" onClick={() => setQuestion(p)}>
-                  {p}
-                </button>
-              ))}
-            </div>
+            {src && (
+              <>
+                <div className="ask">
+                  <textarea
+                    value={question}
+                    onChange={(e) => setQuestion(e.target.value)}
+                    placeholder="Câu hỏi bằng tiếng Anh, ví dụ: Where is the Cardiomegaly?"
+                    rows={2}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' && (e.metaKey || e.ctrlKey) && canRun && !busy) run()
+                    }}
+                  />
+                  <button className="primary" onClick={run} disabled={!canRun || busy}>
+                    {busy ? 'Đang trả lời…' : 'Hỏi model'}
+                  </button>
+                </div>
+                <div className="presets">
+                  <span className="muted small">Câu hỏi gợi ý:</span>
+                  {presets.map((p) => (
+                    <button key={p} className="ghost tiny" onClick={() => setQuestion(p)}>
+                      {p}
+                    </button>
+                  ))}
+                </div>
+              </>
+            )}
           </section>
 
-          <ResultPanel result={result} meta={meta} error={runError} />
+          <ResultPanel result={result} meta={meta} error={runError} busy={busy} />
         </main>
       )}
     </div>

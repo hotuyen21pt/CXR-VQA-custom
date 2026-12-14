@@ -360,6 +360,39 @@ def describe_gt(img: dict | None) -> list[dict]:
     } for b in img.get("boxes_fused", [])]
 
 
+def describe_target(record: dict | None, img: dict | None,
+                    question: str) -> dict | None:
+    """The one box the dataset ties to this question: the lesion it asks about.
+
+    An image carries every radiologist's box for every finding, often three
+    near-copies of one lesion; the question is about one of them. This is the
+    box the grounding score (``evaluate.eval_grounding``) checks, so the demo
+    draws it alone. It is ``None`` for an uploaded image and for a question
+    edited away from the dataset's, which may ask about another finding.
+    """
+    if not record or not img:
+        return None
+    if question.strip() != (record.get("question") or "").strip():
+        return None
+    box = record.get("bbox_fixed_orig") or record.get("bbox_orig")
+    if not box:
+        return None
+    if isinstance(box, str):
+        box = json.loads(box)
+    px = tuple(float(c) for c in box)
+    return {"class_name": record.get("gt_finding"),
+            "pixel": [round(c, 1) for c in px],
+            "rel": to_rel(px, img["width"], img["height"])}
+
+
+def target_iou(pred_boxes: list[dict], target: dict | None) -> float | None:
+    """Best IoU of any predicted box against the asked lesion's box."""
+    if not target or not pred_boxes:
+        return None
+    t = tuple(target["pixel"])
+    return round(max(iou(tuple(b["pixel"]), t) for b in pred_boxes), 4)
+
+
 # --------------------------------------------------------------------------
 # mock answers
 # --------------------------------------------------------------------------
@@ -588,13 +621,22 @@ class Handler(BaseHTTPRequestHandler):
         boxes = describe_boxes(text, space, width, height, gts_pixel,
                                float(cfg.eval.iou_threshold))
         answer_text, reason = split_answer(text)
+        findings = sorted(mentioned(text))
+        target = describe_target(record, img_meta, question)
+        t_iou = target_iou(boxes, target)
 
         return {
+            "target_box": target,
+            "target_iou": t_iou,
+            "target_hit": t_iou is not None
+            and t_iou >= float(cfg.eval.iou_threshold),
+            "finding_named": (record["gt_finding"] in findings
+                              if target else None),
             "mock": eng.mock,
             "prediction": text,
             "answer": answer_text,
             "reason": reason,
-            "findings": sorted(mentioned(text)),
+            "findings": findings,
             "pred_space": space,
             "pred_boxes": boxes,
             "gt_boxes": gt,
