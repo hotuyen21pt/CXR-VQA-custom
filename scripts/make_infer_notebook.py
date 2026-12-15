@@ -390,48 +390,70 @@ ious = draw(picture, reply)       # no image_id => no ground truth to compare
 print(f"{len(ious)} box(es) predicted")'''
 
 MD_SCORE = """\
-## 5. Score a whole split
+## 5. Score the validation split, as the paper does
 
-Generation over the split, then the same scorer the paper's tables come from:
+Generation over a split, then the same scorer the paper's tables come from:
 Table 4 (VQA), Table 5 (box detection at IoU ≥ 0.3), Table 6 (per-image
 localization quality).
 
-`N_EVAL` caps the pairs. Capping makes the run quick but the numbers partial —
-and when `SPLIT = "val"` the predictions are also scored against **test**,
-which is a subset of validation, so a small cap can leave very few test pairs
-in it. Set `N_EVAL = None` for the numbers to be comparable with the paper."""
+The defaults reproduce the paper's setting: `EVAL_SPLIT = "val"`, all 659
+images (2,637 questions), and `RUN_BASE = True` also answers with the LoRA
+switched off, so the Pretrained and Fine-tuned rows come from one session and
+one loaded model. A val prediction file is scored on **test** too, which is a
+300-image subset of validation.
+
+`N_EVAL` caps the questions for a quick look. A capped run scores only the
+first images of the split, so its numbers are partial and not comparable with
+the paper; the cell says so. The split used here is independent of the demo
+cell's `SPLIT` above. A run cut short continues where it stopped
+(`resume=True`)."""
 
 SCORE = '''\
-N_EVAL = 200       # None = the whole split
+EVAL_SPLIT = "val"   # the paper reports on val (659 images); val also covers test
+N_EVAL     = None    # None = every question, as the paper. A number = quick, partial
+RUN_BASE   = True    # also score the zero-shot model (adapter off): the Pretrained rows
+
+from contextlib import nullcontext
 
 OUTDIR = CFG.paths.output_dir
 os.makedirs(OUTDIR, exist_ok=True)
-TAG = "ft" if ADAPTER_PATH else "base"
-PRED = f"{OUTDIR}/preds_{SPLIT}_{TAG}.jsonl"
+if N_EVAL is not None:
+    print(f"WARNING: N_EVAL = {N_EVAL} scores only the first {N_EVAL} questions; "
+          "the tables below are partial and not comparable with the paper. "
+          "Set N_EVAL = None for the full split.")
 
-t0 = time.time()
-# The model is already in memory from section 2; run() takes it as it is
-# rather than reading the weights a second time.
-vqa_infer.run(CFG, SPLIT, ADAPTER_PATH, PRED, N_EVAL, INFER_BATCH,
-              model=model, processor=processor)
-print(f"generation took {(time.time() - t0) / 60:.1f} min")'''
+# Which models to score. The base rows need no second load: the LoRA is
+# switched off on the model already in memory.
+TAGS = (["ft", "base"] if ADAPTER_PATH and RUN_BASE
+        else ["ft"] if ADAPTER_PATH else ["base"])
+PREDS = {tag: f"{OUTDIR}/preds_{EVAL_SPLIT}_{tag}.jsonl" for tag in TAGS}
+
+for tag in TAGS:
+    off = tag == "base" and ADAPTER_PATH
+    t0 = time.time()
+    with (model.disable_adapter() if off else nullcontext()):
+        vqa_infer.run(CFG, EVAL_SPLIT, ADAPTER_PATH, PREDS[tag], N_EVAL,
+                      INFER_BATCH, resume=True, model=model, processor=processor)
+    print(f"{tag}: generation took {(time.time() - t0) / 60:.1f} min")'''
 
 EVAL = '''\
 # A val prediction file also covers test, which is a subset of it.
-SPLITS = ("val", "test") if SPLIT == "val" else (SPLIT,)
+SPLITS = ("val", "test") if EVAL_SPLIT == "val" else (EVAL_SPLIT,)
 
-for split in SPLITS:
-    r = subprocess.run(
-        [sys.executable, "-m", "vindr_cxr_vqa.evaluate", "--config", CFG_PATH,
-         "--pred", PRED, "--split", split,
-         "--out", f"{OUTDIR}/eval_{split}_{TAG}.json"],
-        capture_output=True, text=True)
-    print(r.stdout or r.stderr)'''
+for tag in TAGS:
+    for split in SPLITS:
+        r = subprocess.run(
+            [sys.executable, "-m", "vindr_cxr_vqa.evaluate", "--config", CFG_PATH,
+             "--pred", PREDS[tag], "--split", split,
+             "--out", f"{OUTDIR}/eval_{split}_{tag}.json"],
+            capture_output=True, text=True)
+        print(f"===== {tag} on {split} =====")
+        print(r.stdout or r.stderr)'''
 
 COMPARE = '''\
-# Run this notebook twice -- once with ADAPTER_PATH set, once with it None --
-# and both eval files are on disk, so the paper's side-by-side table can be
-# rendered. With only one of the two, this cell says so and does nothing.
+# Pretrained vs fine-tuned beside the paper's numbers. With RUN_BASE = True and
+# an adapter, both eval files were just written; otherwise this cell says which
+# one is missing.
 from IPython.display import Markdown, display
 
 for split in SPLITS:
@@ -456,9 +478,9 @@ written to PNGs: ground truth green, zero-shot yellow, fine-tuned red. It
 picks the images where a box was actually predicted."""
 
 VIS = '''\
-flag = "--pred-ft" if ADAPTER_PATH else "--pred-base"
+flags = " ".join(f"--pred-{tag} {PREDS[tag]}" for tag in TAGS)
 !{sys.executable} -m vindr_cxr_vqa.visualize --config {CFG_PATH} \\
-    {flag} {PRED} --split {SPLIT} --n 6 --out {OUTDIR}/figures
+    {flags} --split {EVAL_SPLIT} --n 6 --out {OUTDIR}/figures
 
 from IPython.display import Image as IPyImage
 for p in sorted(glob.glob(f"{OUTDIR}/figures/*.png"))[:6]:
@@ -474,7 +496,8 @@ for f in sorted(glob.glob(f"{OUTDIR}/*.json") + glob.glob(f"{OUTDIR}/*.md")
 
 print(f"\\nmodel   : {MODEL_PATH}")
 print(f"adapter : {ADAPTER_PATH or 'none (zero-shot)'}")
-print(f"split   : {SPLIT}, {'all' if N_EVAL is None else N_EVAL} QA pairs")'''
+print(f"split   : {EVAL_SPLIT}, {'all' if N_EVAL is None else N_EVAL} QA pairs, "
+      f"models: {', '.join(TAGS)}")'''
 
 
 def build() -> list[dict]:
