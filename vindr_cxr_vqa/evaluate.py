@@ -9,7 +9,9 @@ object per QA pair -- and reports
 * **Table 4, paper protocol** (``vqa_image``)  Section 3.2's text-based
   lesion classification: per image, the pathologies any answer names
   against the pathologies boxed on it, micro-averaged over image x 14
-  classes. This is the number comparable with the paper's Table 4
+  classes. ``vqa_hybrid`` takes precision against the boxed lesions and
+  recall against the asked ones -- the paper never states its protocol, and
+  this is the reading that reproduces its F1
 * **Table 5**  bounding-box detection at IoU >= 0.3 as Section 3.2 states it:
   every box of an image against every radiologist box. Precision, Recall,
   F1, and mIoU over true positives only
@@ -36,6 +38,7 @@ from .boxes import (LOC_RE, Box, extract_locs, from_normalized, greedy_match,
                     iou, match_any)
 from .config import load_config
 from .constants import LOC_NORM_RANGE, PATHOLOGIES, PATHOLOGY_SYNONYMS
+from .results import vqa_hybrid
 
 
 # --------------------------------------------------------------------------
@@ -621,6 +624,7 @@ def main() -> None:
     vqa_img = eval_vqa_image(preds, index, asked)
     vqa_img["boxed_gt"] = {k: v for k, v in eval_vqa_image(preds, index).items()
                            if k not in ("per_class", "unit")}
+    hyb = vqa_hybrid(vqa_img)
     det, loc = eval_boxes(
         preds, index, cfg.eval.iou_threshold, cfg.eval.good_localization_iou,
         cfg.eval.acceptable_localization_iou, space, match, args.gt_source)
@@ -634,7 +638,8 @@ def main() -> None:
                            "scored_questions": vqa["n_questions"],
                            "strict": bool(args.strict)},
               "format": diag,
-              "vqa": vqa, "vqa_image": vqa_img, "detection": det,
+              "vqa": vqa, "vqa_image": vqa_img, "vqa_hybrid": hyb,
+              "detection": det,
               "localization": loc, "grounding": grd}
 
     print(f"\n=== {tag}  (split={args.split}, space={space}, match={match}) ===")
@@ -659,6 +664,9 @@ def main() -> None:
     print(f"  vs every boxed lesion: P {vb['precision']:.3f}  R "
           f"{vb['recall']:.3f}  F1 {vb['f1']:.3f}   (unasked lesions count "
           "as FN; the reference answers only reach R 0.29 this way)")
+    print(f"  inferred paper protocol: P {hyb['precision']:.3f} (vs boxed)  "
+          f"R {hyb['recall']:.3f} (vs asked)  F1 {hyb['f1']:.3f}   "
+          "(the reading that reproduces the paper's F1; not stated in it)")
     print(f"\nTable 5 -- Bounding-box detection (IoU>={det['iou_threshold']}, "
           f"gt={args.gt_source})")
     print(f"  Precision {det['precision']:.3f}   Recall {det['recall']:.3f}"

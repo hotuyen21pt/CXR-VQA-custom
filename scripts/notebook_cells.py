@@ -136,7 +136,7 @@ NEEDS = {
     "train":     ["def latest_checkpoint", "def warn_if_nothing_will_be_saved",
                   "def build_training_arguments"],
     "losses":    ["self.to(logits.device)"],
-    "results":   ["def render"],
+    "results":   ["def render", "def vqa_hybrid"],
     "preflight": ["def check_model"],
     "infer":     ["def run"],
     "boxes":     ["def to_canvas", "def match_any", "def greedy_match"],

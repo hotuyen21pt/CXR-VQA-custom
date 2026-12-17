@@ -42,9 +42,54 @@ PAPER = {
 # scorer's ``vqa_image`` block computes; its per-question ``vqa`` block
 # measures something else and is not set against these numbers.
 PAPER["vqa_image"] = PAPER["vqa"]
+PAPER["vqa_hybrid"] = PAPER["vqa"]
+
+
+def vqa_hybrid(vqa_image: dict | None) -> dict | None:
+    """Table 4 under the protocol inferred from the paper's numbers.
+
+    The paper does not say what its Table 4 counts as ground truth. Of the
+    readings tried, only this one reproduces its F1 (0.621 vs 0.624 on val):
+
+    * **precision** against every pathology boxed on the image -- naming a
+      lesion that is really there is not an error, asked about or not;
+    * **recall** against the findings the image's questions ask about -- a
+      boxed lesion no question mentions cannot be missed.
+
+    Both counts come from ``vqa_image`` (asked) and its ``boxed_gt``, so this
+    also scores eval JSONs written before the hybrid existed. An inference,
+    not the paper's stated protocol.
+    """
+    vb = (vqa_image or {}).get("boxed_gt")
+    if not vqa_image or not vb or "tp" not in vqa_image or "tp" not in vb:
+        return None
+    tp_b, fp_b = vb["tp"], vb["fp"]
+    tp_a, fn_a = vqa_image["tp"], vqa_image["fn"]
+    p = tp_b / (tp_b + fp_b) if tp_b + fp_b else 0.0
+    r = tp_a / (tp_a + fn_a) if tp_a + fn_a else 0.0
+    f = 2 * p * r / (p + r) if p + r else 0.0
+    return {"gt": "precision vs boxed, recall vs asked",
+            "n_images": vqa_image.get("n_images"),
+            "precision": round(p, 4), "recall": round(r, 4), "f1": round(f, 4),
+            "tp_boxed": tp_b, "fp_boxed": fp_b, "tp_asked": tp_a,
+            "fn_asked": fn_a}
+
+
+def with_hybrid(res: dict | None) -> dict | None:
+    """``res`` with ``vqa_hybrid`` filled in when it can be derived."""
+    if res and not res.get("vqa_hybrid"):
+        h = vqa_hybrid(res.get("vqa_image"))
+        if h:
+            res = {**res, "vqa_hybrid": h}
+    return res
+
 
 TABLES = (
-    ("Table 4 — VQA (text-based lesion classification, per image)",
+    ("Table 4 — VQA, inferred paper protocol (P vs boxed lesions, "
+     "R vs asked lesions, per image)", "vqa_hybrid",
+     (("precision", "Prec."), ("recall", "Recall"), ("f1", "F1"))),
+    ("Table 4 — VQA (text-based lesion classification, per image, "
+     "asked lesions only)",
      "vqa_image",
      (("accuracy", "Acc."), ("precision", "Prec."),
       ("recall", "Recall"), ("f1", "F1"))),
@@ -72,6 +117,7 @@ def _fmt(value, key: str) -> str:
 
 
 def render(base: dict | None, ft: dict | None, split: str) -> str:
+    base, ft = with_hybrid(base), with_hybrid(ft)
     runs = [("Pretrained", base), ("Fine-tuned", ft)]
     meta = ft or base or {}
     n_images = meta.get("localization", {}).get("n_images", "?")
@@ -108,11 +154,17 @@ def render(base: dict | None, ft: dict | None, split: str) -> str:
                        + " | ".join("" for _ in cols) + " |")
         out.append("")
 
-    if base and ft and base.get("vqa_image") and ft.get("vqa_image"):
-        b, f = base["vqa_image"]["f1"], ft["vqa_image"]["f1"]
-        rel = 100 * (f - b) / b if b else 0.0
-        out += [f"**VQA F1: {b:.3f} -> {f:.3f} ({rel:+.1f}%).** "
-                f"The paper reports 0.558 -> 0.624 (+11.8%).", ""]
+    for section, label in (("vqa_hybrid", "inferred paper protocol"),
+                           ("vqa_image", "asked lesions only")):
+        if base and ft and base.get(section) and ft.get(section):
+            b, f = base[section]["f1"], ft[section]["f1"]
+            rel = 100 * (f - b) / b if b else 0.0
+            out += [f"**VQA F1 ({label}): {b:.3f} -> {f:.3f} ({rel:+.1f}%).** "
+                    f"The paper reports 0.558 -> 0.624 (+11.8%).", ""]
+    if (ft or base or {}).get("vqa_hybrid"):
+        out += ["The paper does not state how its Table 4 is counted; the "
+                "inferred protocol is the reading that reproduces its F1, "
+                "not a documented one.", ""]
     return "\n".join(out)
 
 

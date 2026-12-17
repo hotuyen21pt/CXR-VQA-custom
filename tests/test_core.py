@@ -724,6 +724,19 @@ def test_paper_table_4_pools_every_answer_of_an_image():
     assert (a["tp"], a["fp"], a["fn"]) == (1, 1, 0) and a["gt"] == "asked"
 
 
+def test_hybrid_takes_precision_vs_boxed_and_recall_vs_asked():
+    from vindr_cxr_vqa.results import render, vqa_hybrid
+    # The fine-tuned val run: asked tp/fn, boxed tp/fp.
+    vi = {"tp": 652, "fp": 1974, "fn": 7, "f1": 0.397, "n_images": 659,
+          "boxed_gt": {"tp": 1189, "fp": 1437, "fn": 1102}}
+    h = vqa_hybrid(vi)
+    assert (h["precision"], h["recall"], h["f1"]) == (0.4528, 0.9894, 0.6213)
+    assert vqa_hybrid({"tp": 1, "fp": 0, "fn": 0}) is None    # no boxed_gt
+    # An eval JSON written before the hybrid existed still gets the row.
+    out = render(None, {"vqa_image": vi}, "val")
+    assert "inferred paper protocol" in out and "0.621" in out
+
+
 def test_combined_score_needs_the_answer_and_its_own_box():
     from vindr_cxr_vqa.evaluate import eval_grounding
     index = _one_image_index([(0, 0, 10, 10), (50, 50, 60, 60)])
