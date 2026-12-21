@@ -6,12 +6,13 @@ object per QA pair -- and reports
 * **Table 4**  VQA, scored per question: the yes/no of Yes_No / Is_there
   questions, the asked finding for the open ones. Accuracy, Precision,
   Recall, F1, split into ``binary`` and ``open``
-* **Table 4, paper protocol** (``vqa_image``)  Section 3.2's text-based
-  lesion classification: per image, the pathologies any answer names
-  against the pathologies boxed on it, micro-averaged over image x 14
-  classes. ``vqa_hybrid`` takes precision against the boxed lesions and
-  recall against the asked ones -- the paper never states its protocol, and
-  this is the reading that reproduces its F1
+* **Table 4, headline** (``vqa_boxed``)  Section 3.2's text-based lesion
+  classification: per image, the pathologies any answer names against every
+  pathology boxed on it, micro-averaged over image x 14 classes, so
+  precision and recall share one ground truth (the one Tables 5 and 6 use).
+  ``vqa_hybrid`` -- precision vs boxed, recall vs the asked lesions -- is
+  kept for reference only: two frames, but the reading that reproduces the
+  paper's F1, whose own counting the paper never states
 * **Table 5**  bounding-box detection at IoU >= 0.3 as Section 3.2 states it:
   every box of an image against every radiologist box. Precision, Recall,
   F1, and mIoU over true positives only
@@ -38,7 +39,7 @@ from .boxes import (LOC_RE, Box, extract_locs, from_normalized, greedy_match,
                     iou, match_any)
 from .config import load_config
 from .constants import LOC_NORM_RANGE, PATHOLOGIES, PATHOLOGY_SYNONYMS
-from .results import vqa_hybrid
+from .results import vqa_boxed, vqa_hybrid
 
 
 # --------------------------------------------------------------------------
@@ -625,6 +626,7 @@ def main() -> None:
     vqa_img["boxed_gt"] = {k: v for k, v in eval_vqa_image(preds, index).items()
                            if k not in ("per_class", "unit")}
     hyb = vqa_hybrid(vqa_img)
+    boxed = vqa_boxed(vqa_img)
     det, loc = eval_boxes(
         preds, index, cfg.eval.iou_threshold, cfg.eval.good_localization_iou,
         cfg.eval.acceptable_localization_iou, space, match, args.gt_source)
@@ -638,7 +640,8 @@ def main() -> None:
                            "scored_questions": vqa["n_questions"],
                            "strict": bool(args.strict)},
               "format": diag,
-              "vqa": vqa, "vqa_image": vqa_img, "vqa_hybrid": hyb,
+              "vqa": vqa, "vqa_image": vqa_img, "vqa_boxed": boxed,
+              "vqa_hybrid": hyb,
               "detection": det,
               "localization": loc, "grounding": grd}
 
@@ -653,20 +656,17 @@ def main() -> None:
     print(f"  open questions     P {o['precision']:.3f}  R {o['recall']:.3f}  "
           f"F1 {o['f1']:.3f}   (tp {o['tp']} fp {o['fp']} fn {o['fn']})")
     vi = vqa_img
-    print(f"\nTable 4 -- VQA, paper protocol: lesions named per image "
+    print(f"\nTable 4 -- VQA, lesions named per image "
           f"(n={vi['n_images']} images x {len(PATHOLOGIES)} pathologies)")
-    print(f"  Precision {vi['precision']:.3f}   Recall {vi['recall']:.3f}"
-          f"   F1 {vi['f1']:.3f}   (accuracy {vi['accuracy']:.3f}; the paper's "
-          "Acc column repeats its F1)")
-    print(f"  tp {vi['tp']} fp {vi['fp']} fn {vi['fn']} tn {vi['tn']}"
-          "   (ground truth: the findings the image's questions ask about)")
-    vb = vi["boxed_gt"]
-    print(f"  vs every boxed lesion: P {vb['precision']:.3f}  R "
-          f"{vb['recall']:.3f}  F1 {vb['f1']:.3f}   (unasked lesions count "
-          "as FN; the reference answers only reach R 0.29 this way)")
-    print(f"  inferred paper protocol: P {hyb['precision']:.3f} (vs boxed)  "
-          f"R {hyb['recall']:.3f} (vs asked)  F1 {hyb['f1']:.3f}   "
-          "(the reading that reproduces the paper's F1; not stated in it)")
+    print(f"  Precision {boxed['precision']:.3f}   Recall "
+          f"{boxed['recall']:.3f}   F1 {boxed['f1']:.3f}   "
+          f"(tp {boxed['tp']} fp {boxed['fp']} fn {boxed['fn']})")
+    print("  P and R in one frame: ground truth = every lesion boxed on the "
+          "image, as in Tables 5 and 6")
+    print(f"  reference only -- mixed frames (P vs boxed, R vs asked): "
+          f"P {hyb['precision']:.3f}  R {hyb['recall']:.3f}  "
+          f"F1 {hyb['f1']:.3f}   (reproduces the paper's F1; recall vs the "
+          "asked lesion is near-free, the question names it)")
     print(f"\nTable 5 -- Bounding-box detection (IoU>={det['iou_threshold']}, "
           f"gt={args.gt_source})")
     print(f"  Precision {det['precision']:.3f}   Recall {det['recall']:.3f}"

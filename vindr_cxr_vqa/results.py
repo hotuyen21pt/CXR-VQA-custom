@@ -43,6 +43,26 @@ PAPER = {
 # measures something else and is not set against these numbers.
 PAPER["vqa_image"] = PAPER["vqa"]
 PAPER["vqa_hybrid"] = PAPER["vqa"]
+PAPER["vqa_boxed"] = PAPER["vqa"]
+
+
+def vqa_boxed(vqa_image: dict | None) -> dict | None:
+    """Table 4 with precision and recall in ONE frame of reference.
+
+    Per image, the ground truth is every pathology a radiologist boxed and
+    the prediction every pathology the image's answers name: a named lesion
+    that is boxed is a TP, one that is not is a FP, a boxed one no answer
+    names is a FN. Precision and recall are then two views of the same
+    TP/FP/FN, the same frame Tables 5 and 6 use (every boxed lesion), and
+    this is the headline Table 4. The paper's own counting is unstated.
+    """
+    vb = (vqa_image or {}).get("boxed_gt")
+    if not vb or "tp" not in vb:
+        return None
+    out = {k: v for k, v in vb.items() if k != "per_class"}
+    out["gt"] = "boxed"
+    out.setdefault("n_images", vqa_image.get("n_images"))
+    return out
 
 
 def vqa_hybrid(vqa_image: dict | None) -> dict | None:
@@ -76,23 +96,23 @@ def vqa_hybrid(vqa_image: dict | None) -> dict | None:
 
 
 def with_hybrid(res: dict | None) -> dict | None:
-    """``res`` with ``vqa_hybrid`` filled in when it can be derived."""
-    if res and not res.get("vqa_hybrid"):
-        h = vqa_hybrid(res.get("vqa_image"))
-        if h:
-            res = {**res, "vqa_hybrid": h}
+    """``res`` with ``vqa_boxed`` and ``vqa_hybrid`` filled in when they can
+    be derived (eval JSONs written before they existed)."""
+    for key, fn in (("vqa_boxed", vqa_boxed), ("vqa_hybrid", vqa_hybrid)):
+        if res and not res.get(key):
+            v = fn(res.get("vqa_image"))
+            if v:
+                res = {**res, key: v}
     return res
 
 
 TABLES = (
-    ("Table 4 — VQA, inferred paper protocol (P vs boxed lesions, "
-     "R vs asked lesions, per image)", "vqa_hybrid",
+    ("Table 4 — VQA, lesions named per image; P and R both against every "
+     "boxed lesion (headline)", "vqa_boxed",
      (("precision", "Prec."), ("recall", "Recall"), ("f1", "F1"))),
-    ("Table 4 — VQA (text-based lesion classification, per image, "
-     "asked lesions only)",
-     "vqa_image",
-     (("accuracy", "Acc."), ("precision", "Prec."),
-      ("recall", "Recall"), ("f1", "F1"))),
+    ("Table 4 (reference only) — mixed frames: P vs boxed, R vs asked; "
+     "reproduces the paper's F1", "vqa_hybrid",
+     (("precision", "Prec."), ("recall", "Recall"), ("f1", "F1"))),
     ("Table 5 — Bounding-box detection (IoU >= 0.3)", "detection",
      (("precision", "Prec."), ("recall", "Recall"),
       ("f1", "F1"), ("miou_tp", "mIoU (TP)"))),
@@ -154,17 +174,21 @@ def render(base: dict | None, ft: dict | None, split: str) -> str:
                        + " | ".join("" for _ in cols) + " |")
         out.append("")
 
-    for section, label in (("vqa_hybrid", "inferred paper protocol"),
-                           ("vqa_image", "asked lesions only")):
+    for section, label in (("vqa_boxed", "P and R vs boxed lesions"),
+                           ("vqa_hybrid", "mixed frames, reference")):
         if base and ft and base.get(section) and ft.get(section):
             b, f = base[section]["f1"], ft[section]["f1"]
             rel = 100 * (f - b) / b if b else 0.0
             out += [f"**VQA F1 ({label}): {b:.3f} -> {f:.3f} ({rel:+.1f}%).** "
                     f"The paper reports 0.558 -> 0.624 (+11.8%).", ""]
-    if (ft or base or {}).get("vqa_hybrid"):
-        out += ["The paper does not state how its Table 4 is counted; the "
-                "inferred protocol is the reading that reproduces its F1, "
-                "not a documented one.", ""]
+    if (ft or base or {}).get("vqa_boxed"):
+        out += ["Table 4 headline: precision and recall count the same "
+                "TP/FP/FN against every lesion boxed on the image -- the "
+                "ground truth Tables 5 and 6 use. The paper does not state "
+                "its counting; the mixed-frame row (recall only against the "
+                "lesions the questions ask about, which the question itself "
+                "names) is the reading that reproduces its F1 and is shown "
+                "only to set the numbers side by side.", ""]
     return "\n".join(out)
 
 

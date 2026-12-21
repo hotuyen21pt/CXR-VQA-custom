@@ -507,9 +507,10 @@ def _eval_json(f1: float, miou: float) -> dict:
     return {
         "source": "x", "split": "test", "pred_space": "norm1000",
         "vqa": {"accuracy": 0.9, "precision": 0.9, "recall": 0.9, "f1": 0.9},
-        # Table 4 is set against the paper from the per-image block.
+        # Table 4's headline: P and R both against the boxed lesions.
         "vqa_image": {"accuracy": 0.5, "precision": 0.4, "recall": 0.8,
-                      "f1": f1},
+                      "f1": 0.3},
+        "vqa_boxed": {"precision": 0.4, "recall": 0.5, "f1": f1},
         "detection": {"precision": 0.1, "recall": 0.07, "f1": 0.08,
                       "miou_tp": miou},
         "localization": {"n_images": 300, "iou_ge_0.5_pct": 20.0,
@@ -734,7 +735,7 @@ def test_hybrid_takes_precision_vs_boxed_and_recall_vs_asked():
     assert vqa_hybrid({"tp": 1, "fp": 0, "fn": 0}) is None    # no boxed_gt
     # An eval JSON written before the hybrid existed still gets the row.
     out = render(None, {"vqa_image": vi}, "val")
-    assert "inferred paper protocol" in out and "0.621" in out
+    assert "reference only" in out and "0.621" in out
 
 
 def test_combined_score_needs_the_answer_and_its_own_box():
@@ -817,3 +818,20 @@ def test_shim_is_a_no_op_without_peft(monkeypatch):
     import sys
     monkeypatch.setitem(sys.modules, "peft", None)
     assert modeling.disable_broken_peft_dispatchers() == []
+
+
+def test_headline_table4_scores_p_and_r_against_the_same_boxed_lesions():
+    from vindr_cxr_vqa.results import render, vqa_boxed
+    vi = {"tp": 652, "fp": 1974, "fn": 7, "f1": 0.397, "n_images": 659,
+          "boxed_gt": {"tp": 1189, "fp": 1437, "fn": 1102, "tn": 6000,
+                       "precision": 0.4528, "recall": 0.5190, "f1": 0.4836,
+                       "per_class": {}}}
+    b = vqa_boxed(vi)
+    # P and R are two views of ONE tp/fp/fn.
+    assert b["precision"] == round(b["tp"] / (b["tp"] + b["fp"]), 4)
+    assert b["recall"] == round(b["tp"] / (b["tp"] + b["fn"]), 4)
+    assert b["gt"] == "boxed" and "per_class" not in b
+    assert vqa_boxed({"tp": 1}) is None
+    out = render(None, {"vqa_image": vi}, "val")
+    head = out.index("(headline)")
+    assert head < out.index("reference only") and "0.484" in out
