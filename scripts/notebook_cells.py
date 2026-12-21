@@ -136,7 +136,9 @@ NEEDS = {
     "train":     ["def latest_checkpoint", "def warn_if_nothing_will_be_saved",
                   "def build_training_arguments"],
     "losses":    ["self.to(logits.device)"],
-    "results":   ["def render", "def vqa_hybrid"],
+    "results":   ["def render", "def vqa_hybrid", "def vqa_boxed"],
+    "dicom_images": ["def build_image_dir", "def find_converted",
+                     "def read_image_source"],
     "preflight": ["def check_model"],
     "infer":     ["def run"],
     "boxes":     ["def to_canvas", "def match_any", "def greedy_match"],
@@ -177,7 +179,14 @@ else:
               f"chose {CODE_ROOT}")
 
 PROCESSED_ROOT = locate("data/processed/train.jsonl", "JSONL đã build")[0]
-IMAGES_ROOT = IMAGES or locate("dataset/train_data/train", "ảnh X-quang")[0]
+# The 224 px bundle and a converted DICOM set both hold dataset/train_data/
+# train. Take the bundle here; the DICOM cell switches to the other one only
+# when USE_DICOM says so, never by which input happens to be shallower.
+_img_roots = locate("dataset/train_data/train", "ảnh X-quang")
+IMAGES_ROOT = IMAGES or next(
+    (r for r in _img_roots
+     if not os.path.exists(os.path.join(r, "dataset", "DICOM_SOURCE.json"))),
+    _img_roots[0])
 
 print("code     :", CODE_ROOT)
 print("jsonl    :", PROCESSED_ROOT)
@@ -395,3 +404,115 @@ def write(path: str, cells: list[dict]) -> None:
     with open(path, "w", encoding="utf-8") as fh:
         json.dump(notebook(cells), fh, indent=1, ensure_ascii=False)
     print(f"wrote {path}")
+
+
+MD_HIRES = '''\
+### Full-resolution images from the original DICOMs
+
+The image bundle holds 224 x 224 PNGs, but MedGemma looks at 896 x 896, so
+every X-ray reaches the model upscaled four-fold. With `USE_DICOM = True` the
+cell below uses the 4,394 images of the VQA release at a long side of
+`DICOM_MAX_SIDE`, taken from the first of these that is attached:
+
+1. **the dataset made by `kaggle_dicom_subset.ipynb`** (e.g.
+   `vindr-cxr-dicom-png`), recognised by its `DICOM_SOURCE.json` -- nothing is
+   converted, this is the quick path;
+2. the competition
+   [`vinbigdata-chest-xray-abnormalities-detection`](https://www.kaggle.com/competitions/vinbigdata-chest-xray-abnormalities-detection)
+   (*Add Input -> Competitions*, accept the rules once): the 4,394 DICOMs are
+   converted here first (~10-20 min) into `/kaggle/working/dicom_images`.
+
+Box labels are relative to the original image size, so they stay valid; the
+cell stops if any image's size differs from the built dataset.
+
+**Train and evaluate on the same images.** The training notebook writes
+`image_source.json` next to the adapter. The inference notebook defaults to
+`USE_DICOM = "auto"`, which reads that file and picks the same images (an
+adapter without it was trained on the 224 px bundle).'''
+
+HIRES_TEMPLATE = '''\
+# ---------------------------------------------------------------------------
+USE_DICOM      = __DEFAULT__
+DICOM_MAX_SIDE = 1024    # long side of the PNGs; MedGemma resizes to 896
+# ---------------------------------------------------------------------------
+import multiprocessing, time
+from vindr_cxr_vqa.dicom_images import (COMPETITION, build_image_dir,
+                                        find_competition_root, find_converted,
+                                        read_image_source, write_image_source)
+
+_adapter = globals().get("ADAPTER_PATH")
+if _adapter is not None:                 # inference: what did training see?
+    _src = read_image_source(_adapter)
+    _trained_dicom = bool(_src and _src.get("use_dicom"))
+    print("adapter trained on:", f"DICOM PNGs, long side {_src['max_side']}"
+          if _trained_dicom else "the 224 x 224 bundle"
+          + ("" if _src else " (no image_source.json: an older run)"))
+    if USE_DICOM == "auto":
+        USE_DICOM = _trained_dicom
+        if _trained_dicom:
+            DICOM_MAX_SIDE = _src["max_side"]
+    elif bool(USE_DICOM) != _trained_dicom:
+        print("!! USE_DICOM differs from the images this adapter was trained "
+              "on; the scores will not be comparable.")
+elif USE_DICOM == "auto":                # zero-shot: whatever is attached
+    USE_DICOM = bool(find_converted("/kaggle/input", DICOM_MAX_SIDE)
+                     or find_competition_root("/kaggle/input"))
+
+if USE_DICOM:
+    with open(os.path.join(cfg["paths"]["processed_dir"], "images.json"),
+              encoding="utf-8") as fh:
+        built = json.load(fh)
+    expected = {i: (m["width"], m["height"]) for i, m in built.items()}
+
+    HR_DIR = find_converted("/kaggle/input", DICOM_MAX_SIDE)
+    if HR_DIR:
+        print("using the converted DICOM dataset:", HR_DIR)
+    else:
+        comp = find_competition_root("/kaggle/input")
+        if comp is None:
+            raise SystemExit(
+                f"USE_DICOM = True but no DICOM images are attached.\\n"
+                f"Add Input -> the dataset kaggle_dicom_subset.ipynb made "
+                f"(long side {DICOM_MAX_SIDE}), or Competitions -> "
+                f"{COMPETITION}; or set USE_DICOM = False.")
+        HR_DIR = "/kaggle/working/dicom_images/dataset"
+        t0 = time.time()
+        print(f"{len(expected)} DICOMs from {comp}\\n  -> {HR_DIR} "
+              f"(long side {DICOM_MAX_SIDE})")
+        build_image_dir(comp, expected, HR_DIR, DICOM_MAX_SIDE,
+                        workers=multiprocessing.cpu_count(), expected=expected)
+        size = sum(os.path.getsize(os.path.join(dp, f))
+                   for dp, _, fs in os.walk(HR_DIR) for f in fs)
+        print(f"done in {(time.time() - t0) / 60:.1f} min, "
+              f"{size / 2**30:.1f} GB")
+
+    missing = [i for i in expected if not os.path.exists(
+        os.path.join(HR_DIR, "train_data", "train", f"{i}.png"))]
+    if missing:
+        raise SystemExit(f"{len(missing)} of {len(expected)} images are not in "
+                         f"{HR_DIR} (e.g. {missing[0]}.png). Was the dataset "
+                         "made from a trial run with N_IMAGES set?")
+    cfg["paths"]["dataset_dir"] = HR_DIR
+    with open(CFG_PATH, "w") as fh:
+        yaml.safe_dump(cfg, fh, sort_keys=False)
+    sample = next(iter(built))
+    from PIL import Image as _PIL
+    with _PIL.open(os.path.join(HR_DIR, "train_data", "train",
+                                f"{sample}.png")) as im:
+        print(f"dataset_dir -> {HR_DIR}   (all {len(expected)} images; e.g. "
+              f"{sample}.png is {im.size[0]}x{im.size[1]})")
+else:
+    print("USE_DICOM = False: using the 224 x 224 PNG bundle at",
+          cfg["paths"]["dataset_dir"])'''
+
+# Training: remember the images next to the adapter, for the inference notebook.
+HIRES = HIRES_TEMPLATE.replace(
+    "__DEFAULT__", "True    # False: the 224 x 224 PNG bundle, as before") + \
+    '''
+print("recorded in", write_image_source(
+    os.path.join(cfg["paths"]["output_dir"], "medgemma-lora"),
+    USE_DICOM, DICOM_MAX_SIDE, cfg["paths"]["dataset_dir"]))'''
+
+# Inference: follow whatever the attached adapter was trained on.
+HIRES_INFER = HIRES_TEMPLATE.replace(
+    "__DEFAULT__", '"auto"  # same images as the adapter; or True / False')

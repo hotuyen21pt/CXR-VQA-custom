@@ -515,6 +515,8 @@ def build() -> list[dict]:
         code(ADAPTER),
         md("## 1. Config"),
         code(CONFIG),
+        md(nc.MD_HIRES),
+        code(nc.HIRES_INFER),
         md(MD_PREFLIGHT),
         code(nc.PREFLIGHT),
         md(MD_LOAD),

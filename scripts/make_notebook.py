@@ -10,6 +10,10 @@ from __future__ import annotations
 
 import json
 import os
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import notebook_cells as nc  # noqa: E402
 
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 OUT = os.path.join(REPO, "notebooks", "kaggle_train.ipynb")
@@ -232,7 +236,9 @@ NEEDS = {
     "train":     ["def latest_checkpoint", "def warn_if_nothing_will_be_saved",
                   "def build_training_arguments", "class StopAtDeadline"],
     "losses":    ["self.to(logits.device)"],
-    "results":   ["def render", "def vqa_hybrid"],
+    "results":   ["def render", "def vqa_hybrid", "def vqa_boxed"],
+    "dicom_images": ["def build_image_dir", "def find_converted",
+                     "def read_image_source"],
     "preflight": ["def check_model"],
     "infer":     ["def run", "def done_rows"],
     "boxes":     ["def to_canvas", "def match_any", "def greedy_match"],
@@ -267,7 +273,14 @@ else:
               f"chose {CODE_ROOT}")
 
 PROCESSED_ROOT = locate("data/processed/train.jsonl", "JSONL đã build")[0]
-IMAGES_ROOT = IMAGES or locate("dataset/train_data/train", "ảnh X-quang")[0]
+# The 224 px bundle and a converted DICOM set both hold dataset/train_data/
+# train. Take the bundle here; the DICOM cell switches to the other one only
+# when USE_DICOM says so, never by which input happens to be shallower.
+_img_roots = locate("dataset/train_data/train", "ảnh X-quang")
+IMAGES_ROOT = IMAGES or next(
+    (r for r in _img_roots
+     if not os.path.exists(os.path.join(r, "dataset", "DICOM_SOURCE.json"))),
+    _img_roots[0])
 
 print("code     :", CODE_ROOT)
 print("jsonl    :", PROCESSED_ROOT)
@@ -643,7 +656,19 @@ if RESUME:
     prev = sorted(glob.glob("/kaggle/input/**/medgemma-lora", recursive=True), key=_step)
     if prev and _step(prev[-1]):
         print(f"found previous checkpoints: {prev[-1]} (step {_step(prev[-1])})")
-        shutil.copytree(prev[-1], ADAPTER, dirs_exist_ok=True)
+        # A run must see one kind of image throughout: resuming a 224 px run
+        # on DICOM PNGs (or back) would leave an adapter trained on neither.
+        from vindr_cxr_vqa.dicom_images import read_image_source
+        _was = read_image_source(prev[-1])
+        _was_dicom = bool(_was and _was.get("use_dicom"))
+        if _was_dicom != bool(USE_DICOM):
+            raise SystemExit(
+                f"The attached run was trained on "
+                f"{'DICOM PNGs' if _was_dicom else 'the 224 px bundle'}, but "
+                f"USE_DICOM = {USE_DICOM}. Set USE_DICOM to match, or "
+                "RESUME = False to start a new run on these images.")
+        shutil.copytree(prev[-1], ADAPTER, dirs_exist_ok=True,
+                        ignore=shutil.ignore_patterns("image_source.json"))
 
 done = sorted(glob.glob(f"{ADAPTER}/checkpoint-*"),
               key=lambda s: int(s.rsplit("-", 1)[1]))
@@ -776,6 +801,8 @@ def build() -> dict:
         md(MD_MODEL),
         code(MODEL),
         code(CONFIG),
+        md(nc.MD_HIRES),
+        code(nc.HIRES),
         md(MD_PREFLIGHT),
         code(PREFLIGHT),
         md(MD_VERIFY),
