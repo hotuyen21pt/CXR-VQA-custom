@@ -1,9 +1,10 @@
 """Generate notebooks/kaggle_dicom_subset.ipynb.
 
-A CPU-only Kaggle notebook that takes the 4,394 images of the VQA release out
-of the attached competition "vinbigdata-chest-xray-abnormalities-detection"
-(DICOM, ~200 GB, mounted -- never downloaded), writes them as full-resolution
-PNGs, and leaves them in /kaggle/working so the output can become a personal
+A CPU-only Kaggle notebook that converts the labelled training images of the
+attached competition "vinbigdata-chest-xray-abnormalities-detection" (DICOM,
+~200 GB, mounted -- never downloaded) to PNG: all 15,000 by default, or only
+the 4,394 the VQA release uses. The unlabelled 3,000-image test set is
+skipped. The PNGs stay in /kaggle/working so the output can become a personal
 Dataset. The train and inference notebooks find that Dataset by itself
 (``USE_DICOM = True``) and skip the conversion.
 
@@ -21,10 +22,19 @@ OUT = os.path.join(REPO, "notebooks", "kaggle_dicom_subset.ipynb")
 MD_INTRO = """\
 # VinDr-CXR-VQA — full-resolution images from the original DICOMs
 
-The VQA release uses 4,394 of VinDr-CXR's training X-rays. This notebook takes
-exactly those out of the competition data, converts them to PNG at full
-resolution, and saves them as **your own Kaggle Dataset** (~3-4 GB) — so the
-train and inference notebooks never touch the 200 GB competition again.
+Converts the competition's **labelled** X-rays from DICOM to PNG and saves them
+as **your own Kaggle Dataset**, so the train and inference notebooks never
+touch the 200 GB competition again.
+
+| `SCOPE` | Images | Size at 1024 px | Time (4 CPUs) |
+|---|---|---|---|
+| `"all"` (default) | all 15,000 labelled training images | ~12-14 GB | ~1-1.5 h |
+| `"vqa"` | the 4,394 with VQA questions | ~3-4 GB | ~15-30 min |
+
+The 3,000 competition test images carry no labels and are skipped. Training
+and scoring use the 4,394 with questions either way (as in the paper); the
+rest come along with their labels (`train.csv`) for later work. Kaggle keeps
+at most 20 GB of output, so keep `MAX_SIDE` at 1024 for `"all"`.
 
 **Settings (right-hand panel)**
 * **Accelerator: None** — this is CPU work; do not spend GPU quota on it.
@@ -37,7 +47,7 @@ train and inference notebooks never touch the 200 GB competition again.
 2. *Datasets* → your `vpa-code` dataset — for the code and the list of images.
 
 **Then**
-1. *Save Version → Save & Run All* (≈ 15-30 min).
+1. *Save Version → Save & Run All* (see the time above).
 2. Open the saved version → **Output** → **New Dataset** (name it e.g.
    `vindr-cxr-dicom-png`). Attaching this notebook's output directly as an
    input works too.
@@ -79,19 +89,43 @@ print("CPUs       :", multiprocessing.cpu_count())'''
 
 CONFIG = '''\
 # ---------------------------------------------------------------------------
+SCOPE    = "all"  # "all": every labelled training image (15,000)
+                  # "vqa": only the 4,394 the VQA release asks about
 MAX_SIDE = 1024   # long side of the PNGs; MedGemma resizes to 896 x 896
-N_IMAGES = None   # None = all 4,394 VQA images; a number = a quick trial run
+N_IMAGES = None   # None = everything in SCOPE; a number = a quick trial run
 # ---------------------------------------------------------------------------
+import shutil
+
 OUT_ROOT = "/kaggle/working/vindr-cxr-dicom-png"
 OUT_DIR  = os.path.join(OUT_ROOT, "dataset")
 
-ids = sorted(BUILT)
+if SCOPE == "all":
+    ids = sorted(f[:-len(".dicom")] for f in os.listdir(os.path.join(COMP, "train"))
+                 if f.endswith(".dicom"))
+elif SCOPE == "vqa":
+    ids = sorted(BUILT)
+else:
+    raise SystemExit(f"SCOPE must be 'all' or 'vqa', not {SCOPE!r}")
+lost = sorted(set(BUILT) - set(ids))
+if lost:
+    raise SystemExit(f"{len(lost)} VQA images are not in the competition "
+                     f"train folder, e.g. {lost[:3]}")
 if N_IMAGES:
-    ids = ids[:N_IMAGES]
+    # A trial keeps VQA images first, so the check below has boxes to draw.
+    ids = (sorted(BUILT) + [i for i in ids if i not in BUILT])[:N_IMAGES]
     print(f"TRIAL RUN: {len(ids)} images only -- set N_IMAGES = None for the "
           "dataset the notebooks need")
-expected = {i: (BUILT[i]["width"], BUILT[i]["height"]) for i in ids}
-print(f"{len(ids)} images -> {OUT_DIR}  (long side {MAX_SIDE})")'''
+# Sizes are known for the VQA images only; those are the ones whose boxes
+# the pipeline uses, so those are the ones a size change would break.
+expected = {i: (BUILT[i]["width"], BUILT[i]["height"]) for i in ids if i in BUILT}
+print(f"SCOPE={SCOPE}: {len(ids)} images ({len(expected)} with VQA questions) "
+      f"-> {OUT_DIR}  (long side {MAX_SIDE})")
+
+# The competition labels travel with the images (boxes in original pixels).
+os.makedirs(OUT_DIR, exist_ok=True)
+shutil.copy(os.path.join(COMP, "train.csv"), os.path.join(OUT_DIR, "train.csv"))
+free = shutil.disk_usage("/kaggle/working").free / 2**30
+print(f"free in /kaggle/working: {free:.0f} GB")'''
 
 CONVERT = '''\
 # Resumable: a re-run skips every PNG already written. Stops if a DICOM fails
@@ -116,7 +150,7 @@ import matplotlib.pyplot as plt
 import matplotlib.patches as patches
 from PIL import Image
 
-picks = [i for i in ids if BUILT[i].get("boxes_raw")][:4]
+picks = [i for i in ids if BUILT.get(i, {}).get("boxes_raw")][:4]
 fig, axes = plt.subplots(1, len(picks), figsize=(5 * len(picks), 5))
 for ax, iid in zip(axes if len(picks) > 1 else [axes], picks):
     meta = BUILT[iid]
@@ -136,16 +170,18 @@ plt.show()'''
 
 PUBLISH = '''\
 # Describe the folder so it is self-explanatory as a Dataset.
-readme = f"""# VinDr-CXR-VQA images, full resolution
+readme = f"""# VinDr-CXR images from the original DICOMs ({SCOPE})
 
-{summary['n_images']} chest X-rays used by the VinDr-CXR-VQA release
-(huggingface.co/datasets/Dangindev/VinDR-CXR-VQA), converted from the DICOMs
-of the Kaggle competition {COMPETITION}: VOI LUT applied, MONOCHROME1
-inverted, 8-bit PNG, long side {MAX_SIDE} px, aspect ratio kept.
+{summary['n_images']} labelled chest X-rays of the Kaggle competition
+{COMPETITION}, {len(expected)} of them used by the VinDr-CXR-VQA release
+(huggingface.co/datasets/Dangindev/VinDR-CXR-VQA). VOI LUT applied,
+MONOCHROME1 inverted, 8-bit PNG, long side {MAX_SIDE} px, aspect ratio kept.
+The unlabelled competition test set is not included.
 
 Layout matches the VinDr-CXR-VQA pipeline:
   dataset/train_data/train/<image_id>.png
   dataset/train_data/train/resize_factors.csv   original and PNG sizes
+  dataset/train.csv                      competition labels, original pixels
   dataset/{MARKER}                       how it was made
 
 Use under the VinDr-CXR / competition data licence.
