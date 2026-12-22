@@ -4,6 +4,8 @@ Viết cho người **chưa từng làm computer vision**. Tài liệu giải th
 được hỏi gì, nó trả lời ra sao, những con số nào được tính từ câu trả lời đó,
 và đọc chúng thế nào. Mọi ví dụ đều là bản ghi thật trong dataset này.
 
+**Giao thức chấm chính thức (split, Bảng 4/5/6, khác biệt với paper): [PROTOCOL.md](PROTOCOL.md).**
+
 Xem thêm: [PIPELINE.md](PIPELINE.md) — vết của một bản ghi qua toàn bộ pipeline ·
 [DATA_NOTES.md](DATA_NOTES.md) — dữ liệu phát hành thực sự chứa gì
 

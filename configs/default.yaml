@@ -31,8 +31,11 @@ data:
   #   published  — gt_location exactly as released (reproduces the paper, but
   #                ~60% of boxes belong to a different pathology than
   #                gt_finding; see docs/DATA_NOTES.md)
-  #   fixed      — gt_location_fixed, re-joined to gt_finding (recommended)
-  box_source: fixed
+  #   fixed      — gt_location_fixed, re-joined to gt_finding
+  # The baseline reproduces the paper, so it trains on the release as is.
+  # Training on the fixed boxes is a change to the data, to be reported as
+  # such (docs/PROTOCOL.md).
+  box_source: published
   # Coordinate space written into the supervision target:
   #   norm1000   — <loc_123_456_789_012>, fixed 3-digit width, required by the
   #                differentiable soft-IoU loss
@@ -58,8 +61,8 @@ lora:
   # model: 16 * (2560+2048 + 2560+1024 + 2560+1024 + 2048+2560) * 34 layers is
   # exactly 8,912,896. Adding the three MLP projections below takes it to
   # 29,802,496 (0.69%) -- more capacity, but no longer the paper's number.
-  # Drop gate/up/down_proj to reproduce Section 3.1 exactly.
-  target_modules: [q_proj, k_proj, v_proj, o_proj, gate_proj, up_proj, down_proj]
+  # Attention only, as in Section 3.1; add gate/up/down_proj for an ablation.
+  target_modules: [q_proj, k_proj, v_proj, o_proj]
   # Keep the vision tower frozen; the paper adapts the language side only.
   freeze_vision_tower: true
 

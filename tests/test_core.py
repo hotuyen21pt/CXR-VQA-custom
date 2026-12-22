@@ -507,10 +507,10 @@ def _eval_json(f1: float, miou: float) -> dict:
     return {
         "source": "x", "split": "test", "pred_space": "norm1000",
         "vqa": {"accuracy": 0.9, "precision": 0.9, "recall": 0.9, "f1": 0.9},
-        # Table 4's headline: P and R both against the boxed lesions.
+        # Table 4's headline: per question, P and R vs the asked lesion.
         "vqa_image": {"accuracy": 0.5, "precision": 0.4, "recall": 0.8,
                       "f1": 0.3},
-        "vqa_boxed": {"precision": 0.4, "recall": 0.5, "f1": f1},
+        "vqa_lesion": {"precision": 0.4, "recall": 0.5, "f1": f1},
         "detection": {"precision": 0.1, "recall": 0.07, "f1": 0.08,
                       "miou_tp": miou},
         "localization": {"n_images": 300, "iou_ge_0.5_pct": 20.0,
@@ -833,5 +833,29 @@ def test_headline_table4_scores_p_and_r_against_the_same_boxed_lesions():
     assert b["gt"] == "boxed" and "per_class" not in b
     assert vqa_boxed({"tp": 1}) is None
     out = render(None, {"vqa_image": vi}, "val")
-    head = out.index("(headline)")
-    assert head < out.index("reference only") and "0.484" in out
+    assert "reference only" in out and "0.621" in out
+
+
+def test_table4_per_question_counts_one_tp_fp_fn_against_the_asked_lesion():
+    from vindr_cxr_vqa.evaluate import eval_vqa_lesion
+    recs = [
+        {"sample_id": "a", "image_id": "i", "type": "Where",
+         "gt_finding": "Cardiomegaly"},
+        {"sample_id": "b", "image_id": "i", "type": "What",
+         "gt_finding": "Pleural effusion"},
+        {"sample_id": "c", "image_id": "i", "type": "Which",
+         "gt_finding": "Nodule/Mass"},
+    ]
+    preds = {
+        # asked lesion named, nothing else: 1 TP
+        "a": "Cardiomegaly is seen <loc_1_2_3_4>.",
+        # asked lesion named plus another: 1 TP + 1 FP
+        "b": "Pleural effusion and cardiomegaly <loc_1_2_3_4>.",
+        # "c" never predicted: 1 FN
+    }
+    v = eval_vqa_lesion(preds, recs)
+    assert (v["tp"], v["fp"], v["fn"]) == (2, 1, 1)
+    # P and R are two views of the same counts.
+    assert v["precision"] == round(2 / 3, 4) and v["recall"] == round(2 / 3, 4)
+    assert v["n_questions"] == 3 and v["gt"] == "asked lesion"
+    assert v["per_type"]["Which"]["fn"] == 1

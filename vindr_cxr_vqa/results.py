@@ -44,6 +44,7 @@ PAPER = {
 PAPER["vqa_image"] = PAPER["vqa"]
 PAPER["vqa_hybrid"] = PAPER["vqa"]
 PAPER["vqa_boxed"] = PAPER["vqa"]
+PAPER["vqa_lesion"] = PAPER["vqa"]
 
 
 def vqa_boxed(vqa_image: dict | None) -> dict | None:
@@ -107,11 +108,11 @@ def with_hybrid(res: dict | None) -> dict | None:
 
 
 TABLES = (
-    ("Table 4 — VQA, lesions named per image; P and R both against every "
-     "boxed lesion (headline)", "vqa_boxed",
+    ("Table 4 — VQA, text-based lesion classification per question; P and "
+     "R both against the asked lesion (headline)", "vqa_lesion",
      (("precision", "Prec."), ("recall", "Recall"), ("f1", "F1"))),
     ("Table 4 (reference only) — mixed frames: P vs boxed, R vs asked; "
-     "reproduces the paper's F1", "vqa_hybrid",
+     "reproduces the paper's numbers", "vqa_hybrid",
      (("precision", "Prec."), ("recall", "Recall"), ("f1", "F1"))),
     ("Table 5 — Bounding-box detection (IoU >= 0.3)", "detection",
      (("precision", "Prec."), ("recall", "Recall"),
@@ -174,21 +175,21 @@ def render(base: dict | None, ft: dict | None, split: str) -> str:
                        + " | ".join("" for _ in cols) + " |")
         out.append("")
 
-    for section, label in (("vqa_boxed", "P and R vs boxed lesions"),
+    for section, label in (("vqa_lesion", "per question, headline"),
                            ("vqa_hybrid", "mixed frames, reference")):
         if base and ft and base.get(section) and ft.get(section):
             b, f = base[section]["f1"], ft[section]["f1"]
             rel = 100 * (f - b) / b if b else 0.0
             out += [f"**VQA F1 ({label}): {b:.3f} -> {f:.3f} ({rel:+.1f}%).** "
                     f"The paper reports 0.558 -> 0.624 (+11.8%).", ""]
-    if (ft or base or {}).get("vqa_boxed"):
-        out += ["Table 4 headline: precision and recall count the same "
-                "TP/FP/FN against every lesion boxed on the image -- the "
-                "ground truth Tables 5 and 6 use. The paper does not state "
-                "its counting; the mixed-frame row (recall only against the "
-                "lesions the questions ask about, which the question itself "
-                "names) is the reading that reproduces its F1 and is shown "
-                "only to set the numbers side by side.", ""]
+    if (ft or base or {}).get("vqa_hybrid"):
+        out += ["Table 4 headline: each question is about one lesion; naming "
+                "it is a TP, missing it a FN, naming any other pathology a "
+                "FP, so precision and recall share one set of counts. The "
+                "paper does not state its counting; the mixed-frame row is "
+                "the reading that reproduces its numbers and is shown only "
+                "to set them side by side. Tables 5 and 6 follow Section "
+                "3.2 word for word. See docs/PROTOCOL.md.", ""]
     return "\n".join(out)
 
 

@@ -260,6 +260,51 @@ def eval_vqa(pred_by_sample: dict[str, str], records: list[dict],
     return out
 
 
+def eval_vqa_lesion(pred_by_sample: dict[str, str],
+                    records: list[dict]) -> dict:
+    """Table 4, headline: text-based lesion classification, per question.
+
+    Each question is about one lesion, ``gt_finding``; the prediction is
+    every pathology the answer names (not negated). Naming the asked lesion
+    is a TP, leaving it out a FN, and every OTHER pathology named is a FP.
+    Precision and recall are two views of that one set of counts, summed
+    over every question of the split (micro average); a question with no
+    prediction is a FN. Of the readings with P and R in one frame of
+    reference, this is the one closest to the paper's Table 4 -- whose own
+    counting is unstated (see docs/PROTOCOL.md).
+    """
+    tp = fp = fn = 0
+    per_type: dict[str, list[int]] = defaultdict(lambda: [0, 0, 0])
+    per_class: dict[str, list[int]] = {c: [0, 0, 0] for c in PATHOLOGIES}
+    n = 0
+    for r in records:
+        asked = r.get("gt_finding")
+        if asked not in PATHOLOGIES:
+            continue
+        n += 1
+        named = mentioned(pred_by_sample.get(r["sample_id"], "") or "")
+        t = per_type[r.get("type", "?")]
+        if asked in named:
+            tp += 1; t[0] += 1; per_class[asked][0] += 1
+        else:
+            fn += 1; t[2] += 1; per_class[asked][2] += 1
+        for other in named - {asked}:
+            fp += 1; t[1] += 1; per_class[other][1] += 1
+    p, rc, f = prf(tp, fp, fn)
+    return {
+        "unit": "question", "gt": "asked lesion", "n_questions": n,
+        "precision": round(p, 4), "recall": round(rc, 4), "f1": round(f, 4),
+        "tp": tp, "fp": fp, "fn": fn,
+        "per_type": {k: {"tp": a, "fp": b, "fn": c,
+                         **dict(zip(("precision", "recall", "f1"),
+                                    (round(x, 4) for x in prf(a, b, c))))}
+                     for k, (a, b, c) in sorted(per_type.items())},
+        "per_class": {c: dict(zip(("precision", "recall", "f1"),
+                                  (round(x, 4) for x in prf(*per_class[c]))))
+                      for c in PATHOLOGIES},
+    }
+
+
 def eval_vqa_image(preds_by_image: dict[str, list[str]],
                    index: dict[str, dict],
                    asked: dict[str, set[str]] | None = None) -> dict:
@@ -576,7 +621,10 @@ def main() -> None:
         index = json.load(fh)
 
     box_source = args.box_source or cfg.data.box_source
-    box_key = "bbox_orig" if box_source == "published" else "bbox_fixed_orig"
+    # The combined score asks whether a box hits THE asked lesion, so it is
+    # always scored against the repaired box: ~60% of published boxes belong
+    # to another pathology, whatever box the model was trained on.
+    box_key = "bbox_fixed_orig"
     if args.oracle:
         preds = oracle_predictions(records, box_source)
         by_sample = oracle_answers(records, box_source)
@@ -627,6 +675,7 @@ def main() -> None:
                            if k not in ("per_class", "unit")}
     hyb = vqa_hybrid(vqa_img)
     boxed = vqa_boxed(vqa_img)
+    lesion = eval_vqa_lesion(by_sample, records)
     det, loc = eval_boxes(
         preds, index, cfg.eval.iou_threshold, cfg.eval.good_localization_iou,
         cfg.eval.acceptable_localization_iou, space, match, args.gt_source)
@@ -640,6 +689,7 @@ def main() -> None:
                            "scored_questions": vqa["n_questions"],
                            "strict": bool(args.strict)},
               "format": diag,
+              "vqa_lesion": lesion,
               "vqa": vqa, "vqa_image": vqa_img, "vqa_boxed": boxed,
               "vqa_hybrid": hyb,
               "detection": det,
@@ -655,18 +705,20 @@ def main() -> None:
           f"tn {b['tn']}, {b['n_unparsed']} without a yes/no)")
     print(f"  open questions     P {o['precision']:.3f}  R {o['recall']:.3f}  "
           f"F1 {o['f1']:.3f}   (tp {o['tp']} fp {o['fp']} fn {o['fn']})")
-    vi = vqa_img
-    print(f"\nTable 4 -- VQA, lesions named per image "
-          f"(n={vi['n_images']} images x {len(PATHOLOGIES)} pathologies)")
-    print(f"  Precision {boxed['precision']:.3f}   Recall "
-          f"{boxed['recall']:.3f}   F1 {boxed['f1']:.3f}   "
-          f"(tp {boxed['tp']} fp {boxed['fp']} fn {boxed['fn']})")
-    print("  P and R in one frame: ground truth = every lesion boxed on the "
-          "image, as in Tables 5 and 6")
-    print(f"  reference only -- mixed frames (P vs boxed, R vs asked): "
-          f"P {hyb['precision']:.3f}  R {hyb['recall']:.3f}  "
-          f"F1 {hyb['f1']:.3f}   (reproduces the paper's F1; recall vs the "
-          "asked lesion is near-free, the question names it)")
+    print(f"\nTable 4 -- VQA, text-based lesion classification per question "
+          f"(n={lesion['n_questions']}; GT = the asked lesion)")
+    print(f"  Precision {lesion['precision']:.3f}   Recall "
+          f"{lesion['recall']:.3f}   F1 {lesion['f1']:.3f}   "
+          f"(tp {lesion['tp']} fp {lesion['fp']} fn {lesion['fn']})")
+    for t, v in lesion["per_type"].items():
+        print(f"    {t:<9} P {v['precision']:.3f}  R {v['recall']:.3f}  "
+              f"F1 {v['f1']:.3f}")
+    print(f"  other readings -- per image vs boxed lesions (one frame): "
+          f"P {boxed['precision']:.3f}  R {boxed['recall']:.3f}  "
+          f"F1 {boxed['f1']:.3f}")
+    print(f"                    mixed frames (P vs boxed, R vs asked; "
+          f"reproduces the paper's numbers): P {hyb['precision']:.3f}  "
+          f"R {hyb['recall']:.3f}  F1 {hyb['f1']:.3f}")
     print(f"\nTable 5 -- Bounding-box detection (IoU>={det['iou_threshold']}, "
           f"gt={args.gt_source})")
     print(f"  Precision {det['precision']:.3f}   Recall {det['recall']:.3f}"
